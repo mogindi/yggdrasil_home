@@ -313,50 +313,139 @@ def _require_missing_delegated_trust_roles(
     system_admin: SystemAdminAuth,
     trust_id: str,
     project_id: str,
+    *,
+    trustor_user_id: str | None = None,
+    keystone_not_found: type[Exception] | None = None,
 ) -> None:
-    """Verify the specific Keystone 403 caused by a stale Heat trust.
+    """Verify the trustor has no remaining direct access to the locked project.
 
-    Keystone requires a trustor to retain every role delegated by a trust.
-    Effective role assignments include Keystone's implied-role hierarchy, so
-    an admin -> member implication is honored by this comparison. Any
-    uncertainty fails closed before the stored Heat credential is changed.
+    Keystone's effective role-assignment list includes the trust's own
+    delegated roles. Comparing that list to the trust's roles therefore
+    rejects every still-present trust, even after project locking removed the
+    trustor's direct assignments. Inspect direct assignments instead, and
+    allow only the deny-only ``locked`` role. For a missing trust, the stored
+    trustor ID lets us make the same access check before clearing Heat's stale
+    credential reference. A system administrator trustor is already a trusted
+    operator and is checked before any temporary project-admin grant is made.
     """
-    trust = system_admin.identity.trusts.get(trust_id)
-    trust_project_id = _resource_value(trust, "project_id")
-    trustor_user_id = _resource_value(trust, "trustor_user_id")
-    if str(trust_project_id or "") != project_id or not trustor_user_id:
+    if keystone_not_found is None:
+        from keystoneclient import exceptions as keystone_exceptions
+
+        keystone_not_found = keystone_exceptions.NotFound
+
+    trust = None
+    try:
+        trust = system_admin.identity.trusts.get(trust_id)
+    except keystone_not_found:
+        pass
+
+    if trust is not None:
+        trust_project_id = _resource_value(trust, "project_id")
+        actual_trustor_user_id = _resource_value(trust, "trustor_user_id")
+        if str(trust_project_id or "") != project_id or not actual_trustor_user_id:
+            raise RuntimeError(
+                "cannot verify stale-trust recovery: the stored trust does not "
+                "match the stack project or has no trustor"
+            )
+        if trustor_user_id and str(trustor_user_id) != str(actual_trustor_user_id):
+            raise RuntimeError(
+                "cannot verify stale-trust recovery: the Heat credential and "
+                "Keystone trust have different trustors"
+            )
+        trustor_user_id = str(actual_trustor_user_id)
+        delegated_roles = _resource_value(trust, "roles") or ()
+        if not any(_resource_id(role) for role in delegated_roles):
+            raise RuntimeError(
+                "cannot verify stale-trust recovery: the stored trust has no "
+                "delegated role IDs"
+            )
+    elif not trustor_user_id:
         raise RuntimeError(
-            "cannot verify stale-trust recovery: the stored trust does not "
-            "match the stack project or has no trustor"
+            "cannot verify stale-trust recovery: the trust is missing and "
+            "Heat has no stored trustor ID"
         )
 
-    delegated_roles = _resource_value(trust, "roles") or ()
-    delegated_role_ids = set()
-    for role in delegated_roles:
-        role_id = _resource_id(role)
-        if role_id is not None:
-            delegated_role_ids.add(role_id)
-    if not delegated_role_ids:
+    trustor_user_id = str(trustor_user_id)
+    if trustor_user_id == str(system_admin.user_id):
+        return
+
+    project = system_admin.identity.projects.get(project_id)
+    project_domain_id = _resource_value(project, "domain_id")
+    if not project_domain_id:
         raise RuntimeError(
-            "cannot verify stale-trust recovery: the stored trust has no "
-            "delegated role IDs"
+            "cannot verify stale-trust recovery: could not resolve the "
+            "project domain"
         )
 
-    assignments = system_admin.identity.role_assignments.list(
-        user=str(trustor_user_id),
-        project=project_id,
-        effective=True,
-    )
-    effective_role_ids = set()
+    assignments: list[Any] = []
+    try:
+        assignments.extend(
+            system_admin.identity.role_assignments.list(
+                user=trustor_user_id,
+                effective=False,
+            )
+        )
+    except keystone_not_found:
+        # A deleted trustor cannot authenticate or hold a project role.
+        pass
+
+    try:
+        groups = system_admin.identity.user_groups(trustor_user_id)
+    except keystone_not_found:
+        # Keystone no longer has this trustor, so it cannot inherit group roles.
+        groups = []
+    for group in groups:
+        group_id = _resource_id(group)
+        if group_id is None:
+            raise RuntimeError(
+                "cannot verify stale-trust recovery: a trustor group has no ID"
+            )
+        try:
+            assignments.extend(
+                system_admin.identity.role_assignments.list(
+                    group=group_id,
+                    effective=False,
+                )
+            )
+        except keystone_not_found:
+            # A deleted group cannot grant access to the project.
+            continue
+
+    locked_role = system_admin.identity.roles.find(name="locked")
+    locked_role_id = _resource_id(locked_role) if locked_role is not None else None
+    if not locked_role_id:
+        raise RuntimeError(
+            "cannot verify stale-trust recovery: Keystone's locked role "
+            "could not be resolved"
+        )
+
+    remaining_access_roles: set[str] = set()
     for assignment in assignments:
+        scope = _resource_value(assignment, "scope") or {}
+        scope_project = _resource_value(scope, "project")
+        scope_domain = _resource_value(scope, "domain")
+        scope_system = _resource_value(scope, "system")
+        project_scope_id = _resource_id(scope_project)
+        domain_scope_id = _resource_id(scope_domain)
+        applies_to_project = (
+            project_scope_id == project_id
+            or domain_scope_id == str(project_domain_id)
+            or bool(scope_system)
+        )
+        if not applies_to_project:
+            continue
         role_id = _resource_id(_resource_value(assignment, "role"))
-        if role_id is not None:
-            effective_role_ids.add(role_id)
-    still_delegated_role_ids = delegated_role_ids & effective_role_ids
-    if still_delegated_role_ids:
+        if role_id is None:
+            raise RuntimeError(
+                "cannot verify stale-trust recovery: a direct role assignment "
+                "has no role ID"
+            )
+        if role_id != locked_role_id:
+            remaining_access_roles.add(role_id)
+    if remaining_access_roles:
         raise RuntimeError(
-            "refusing stale-trust recovery: Keystone's effective role "
-            "assignments still include a role delegated by the trust"
+            "refusing stale-trust recovery: the trustor still has direct "
+            "project, domain, or system role assignments"
         )
 
 
@@ -463,6 +552,8 @@ def _recover_stale_credentials(
                     system_admin,
                     trust_id,
                     str(identity["tenant"]),
+                    trustor_user_id=getattr(user_creds, "trustor_user_id", None),
+                    keystone_not_found=keystone_not_found,
                 )
             try:
                 system_admin.identity.trusts.delete(trust_id)
@@ -671,6 +762,7 @@ def _delete_stack(
     recover_stale_credentials: Callable[[], None] | None = None,
     recover_forbidden_stale_credentials: Callable[[], None] | None = None,
     cleanup_orphaned_heat_users: Callable[[Any, str], list[str]] | None = None,
+    allow_system_context_recovery: bool = False,
     yes: bool,
     timeout: float,
     stdin: TextIO,
@@ -723,6 +815,7 @@ def _delete_stack(
     if (
         recover_stale_credentials is not None
         and start_error is None
+        and not allow_system_context_recovery
         and (
             delete_auth is None
             or getattr(delete_auth.context, "project_id", None) != project_id
@@ -767,6 +860,13 @@ def _delete_stack(
                         if recover_stale_credentials and _is_unauthorized(exc):
                             try:
                                 recover_stale_credentials()
+                                if allow_system_context_recovery and prepare_delete_context:
+                                    delete_auth = prepare_delete_context()
+                                    if delete_auth.retained_grant_notice:
+                                        print(
+                                            delete_auth.retained_grant_notice,
+                                            file=stdout,
+                                        )
                                 print(
                                     "Detached stale Heat credentials; retrying "
                                     "normal Heat resource deletion with project admin.",
@@ -783,6 +883,13 @@ def _delete_stack(
                         ):
                             try:
                                 recover_forbidden_stale_credentials()
+                                if allow_system_context_recovery and prepare_delete_context:
+                                    delete_auth = prepare_delete_context()
+                                    if delete_auth.retained_grant_notice:
+                                        print(
+                                            delete_auth.retained_grant_notice,
+                                            file=stdout,
+                                        )
                                 print(
                                     "Verified the trustor has no delegated "
                                     "roles left on the stored Heat trust; "
@@ -1267,6 +1374,7 @@ def _run_rpc_command(
     recover_stale_credentials = None
     recover_forbidden_stale_credentials = None
     cleanup_orphaned_heat_users = None
+    allow_system_context_recovery = False
     if not injected_rpc_context:
         try:
             system_admin = _initialize_system_admin_context()
@@ -1299,7 +1407,25 @@ def _run_rpc_command(
                 file=stderr,
             )
             return 1
-        delete_context = None
+        # Check the stored trust before temporarily granting project admin.
+        # The system admin may itself be the trustor; granting it admin first
+        # would make the stale-trust guard see a still-delegated effective role.
+        from keystoneclient import exceptions as keystone_exceptions
+
+        try:
+            system_admin.identity.projects.get(str(identity["tenant"]))
+        except keystone_exceptions.NotFound:
+            delete_context = None
+        except Exception as exc:
+            print(
+                "Unable to verify the Heat stack's Keystone project before "
+                f"stale-credential recovery: {_exception_summary(exc)}",
+                file=stderr,
+            )
+            return 1
+        else:
+            delete_context = system_admin.context
+            allow_system_context_recovery = True
         recover_stale_credentials = lambda: _recover_stale_credentials(
             context,
             identity,
@@ -1329,6 +1455,7 @@ def _run_rpc_command(
         recover_stale_credentials=recover_stale_credentials,
         recover_forbidden_stale_credentials=recover_forbidden_stale_credentials,
         cleanup_orphaned_heat_users=cleanup_orphaned_heat_users,
+        allow_system_context_recovery=allow_system_context_recovery,
         yes=args.yes,
         timeout=args.timeout,
         stdin=stdin,

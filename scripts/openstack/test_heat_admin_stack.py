@@ -185,6 +185,138 @@ class DeleteTests(unittest.TestCase):
 
         self.assertTrue(args.recover_stale_credentials)
 
+    def test_stale_trust_guard_ignores_delegated_effective_roles(self):
+        trust = SimpleNamespace(
+            project_id=PROJECT_ID,
+            trustor_user_id="customer-user",
+            roles=[{"id": "member-role"}],
+        )
+        assignments = mock.Mock(return_value=[])
+        identity = SimpleNamespace(
+            trusts=SimpleNamespace(get=mock.Mock(return_value=trust)),
+            projects=SimpleNamespace(
+                get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
+            ),
+            role_assignments=SimpleNamespace(list=assignments),
+            user_groups=mock.Mock(return_value=[]),
+            roles=SimpleNamespace(
+                find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
+            ),
+        )
+        system_admin = SimpleNamespace(identity=identity, user_id="operator-user")
+
+        admin_stack._require_missing_delegated_trust_roles(
+            system_admin,
+            "trust-1",
+            PROJECT_ID,
+            keystone_not_found=LookupError,
+        )
+
+        assignments.assert_called_once_with(user="customer-user", effective=False)
+
+    def test_stale_trust_guard_refuses_remaining_direct_project_roles(self):
+        trust = SimpleNamespace(
+            project_id=PROJECT_ID,
+            trustor_user_id="customer-user",
+            roles=[{"id": "member-role"}],
+        )
+        direct_assignment = SimpleNamespace(
+            scope={"project": {"id": PROJECT_ID}},
+            role={"id": "member-role"},
+        )
+        identity = SimpleNamespace(
+            trusts=SimpleNamespace(get=mock.Mock(return_value=trust)),
+            projects=SimpleNamespace(
+                get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
+            ),
+            role_assignments=SimpleNamespace(
+                list=mock.Mock(return_value=[direct_assignment])
+            ),
+            user_groups=mock.Mock(return_value=[]),
+            roles=SimpleNamespace(
+                find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
+            ),
+        )
+        system_admin = SimpleNamespace(identity=identity, user_id="operator-user")
+
+        with self.assertRaisesRegex(RuntimeError, "still has direct"):
+            admin_stack._require_missing_delegated_trust_roles(
+                system_admin,
+                "trust-1",
+                PROJECT_ID,
+                keystone_not_found=LookupError,
+            )
+
+    def test_missing_stale_trust_uses_heat_trustor_to_verify_locked_access(self):
+        missing = mock.Mock(side_effect=LookupError("trust deleted"))
+        assignments = mock.Mock(return_value=[])
+        identity = SimpleNamespace(
+            trusts=SimpleNamespace(get=missing),
+            projects=SimpleNamespace(
+                get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
+            ),
+            role_assignments=SimpleNamespace(list=assignments),
+            user_groups=mock.Mock(return_value=[]),
+            roles=SimpleNamespace(
+                find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
+            ),
+        )
+        system_admin = SimpleNamespace(identity=identity, user_id="operator-user")
+
+        admin_stack._require_missing_delegated_trust_roles(
+            system_admin,
+            "trust-1",
+            PROJECT_ID,
+            trustor_user_id="customer-user",
+            keystone_not_found=LookupError,
+        )
+
+        assignments.assert_called_once_with(user="customer-user", effective=False)
+        missing.assert_called_once_with("trust-1")
+
+    def test_stale_trust_guard_refuses_remaining_direct_group_roles(self):
+        trust = SimpleNamespace(
+            project_id=PROJECT_ID,
+            trustor_user_id="customer-user",
+            roles=[{"id": "member-role"}],
+        )
+        group_assignment = SimpleNamespace(
+            scope={"project": {"id": PROJECT_ID}},
+            role={"id": "member-role"},
+        )
+        user_groups = mock.Mock(return_value=[{"id": "customer-group"}])
+        identity = SimpleNamespace(
+            trusts=SimpleNamespace(get=mock.Mock(return_value=trust)),
+            projects=SimpleNamespace(
+                get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
+            ),
+            role_assignments=SimpleNamespace(
+                list=mock.Mock(side_effect=[[], [group_assignment]])
+            ),
+            user_groups=user_groups,
+            roles=SimpleNamespace(
+                find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
+            ),
+        )
+        system_admin = SimpleNamespace(identity=identity, user_id="operator-user")
+
+        with self.assertRaisesRegex(RuntimeError, "still has direct"):
+            admin_stack._require_missing_delegated_trust_roles(
+                system_admin,
+                "trust-1",
+                PROJECT_ID,
+                keystone_not_found=LookupError,
+            )
+
+        user_groups.assert_called_once_with("customer-user")
+        self.assertEqual(
+            [call.kwargs for call in identity.role_assignments.list.call_args_list],
+            [
+                {"user": "customer-user", "effective": False},
+                {"group": "customer-group", "effective": False},
+            ],
+        )
+
     def test_project_guard_refuses_a_stack_owned_by_another_project(self):
         rpc = FakeRPC([stack_details("CREATE", "COMPLETE")])
         rpc.identify_stack = mock.Mock(
@@ -518,6 +650,61 @@ class DeleteTests(unittest.TestCase):
         self.assertIs(rpc.delete_stack.call_args_list[1].args[0], project_context)
         self.assertIn("Detached stale Heat credentials", output.getvalue())
         cleanup.assert_called_once_with()
+        self.assertEqual(errors.getvalue(), "")
+
+    def test_stale_trust_recovery_uses_system_scope_before_project_admin_grant(self):
+        rpc = FakeRPC(
+            [
+                stack_details("CREATE", "FAILED", "Timed out"),
+                stack_details("CREATE", "FAILED", "Timed out"),
+                stack_details("DELETE", "IN_PROGRESS"),
+                stack_details("DELETE", "COMPLETE"),
+            ]
+        )
+        rpc.delete_stack = mock.Mock(side_effect=[ForbiddenFailure(), None])
+        recovery = mock.Mock()
+        cleanup = mock.Mock()
+        project_context = SimpleNamespace(project_id=PROJECT_ID)
+        prepare = mock.Mock(
+            return_value=admin_stack.DeleteAuth(
+                context=project_context,
+                cleanup=cleanup,
+                retained_grant_notice="Temporary project role granted.",
+            )
+        )
+        output = io.StringIO()
+        errors = io.StringIO()
+
+        result = admin_stack._delete_stack(
+            rpc,
+            object(),
+            {
+                "stack_id": STACK_ID,
+                "stack_name": STACK_NAME,
+                "tenant": PROJECT_ID,
+            },
+            delete_context="system-admin",
+            prepare_delete_context=prepare,
+            recover_forbidden_stale_credentials=recovery,
+            allow_system_context_recovery=True,
+            yes=True,
+            timeout=10,
+            stdin=io.StringIO(),
+            stdout=output,
+            stderr=errors,
+            sleep=lambda _seconds: None,
+            monotonic=lambda: 0.0,
+        )
+
+        self.assertEqual(result, 0)
+        recovery.assert_called_once_with()
+        prepare.assert_called_once_with()
+        self.assertEqual(
+            [call.args[0] for call in rpc.delete_stack.call_args_list],
+            ["system-admin", project_context],
+        )
+        cleanup.assert_called_once_with()
+        self.assertIn("Verified the trustor has no delegated roles", output.getvalue())
         self.assertEqual(errors.getvalue(), "")
 
     def test_stale_trust_recovery_does_not_run_for_forbidden(self):

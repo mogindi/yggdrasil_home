@@ -251,6 +251,41 @@ class PlanningTests(unittest.TestCase):
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_failed_heat_stack_stops_before_trust_and_network_deletion(self):
+        stack = deleter.Operation(
+            40,
+            deleter.Resource(
+                "orchestration", "stack", "stack-1", {"id": "stack-1"}
+            ),
+            ("stack", "delete", "stack-1"),
+        )
+        trust = deleter.Operation(
+            200,
+            deleter.Resource("identity", "trust", "trust-1", {"id": "trust-1"}),
+            ("trust", "delete", "trust-1"),
+        )
+        network = deleter.Operation(
+            140,
+            deleter.Resource("network", "network", "network-1", {"id": "network-1"}),
+            ("network", "delete", "network-1"),
+        )
+        with mock.patch.object(
+            deleter, "delete_heat_stack_via_admin_helper", return_value=(False, "Heat refused")
+        ) as delete_stack, mock.patch.object(deleter, "_run_openstack") as run_openstack:
+            errors = deleter.execute_plan(
+                [stack, network, trust],
+                openstack_bin="openstack",
+                project_id="project-1",
+                heat_admin_stack_ssh_target="root@example",
+            )
+
+        self.assertEqual(
+            errors,
+            ["orchestration/stack/stack-1: Heat refused"],
+        )
+        delete_stack.assert_called_once()
+        run_openstack.assert_not_called()
+
     def test_restricted_heat_helper_receives_project_and_stack_uuids(self):
         project_id = "88a8b083-8f53-4961-a703-aa0dd42e7536"
         stack_id = "aad0e9d2-ac8d-4094-a484-6c09409e4b8f"

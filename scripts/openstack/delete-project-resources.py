@@ -776,6 +776,11 @@ def execute_plan(
             errors.append(
                 f"{resource.service}/{resource.resource}/{resource.identifier}: {detail}"
             )
+            if resource.service == "orchestration" and resource.resource == "stack":
+                # Heat may need its Keystone trust and child resources for a
+                # retry. Do not continue to later cleanup phases after a stack
+                # failure; in particular, phase 200 removes project trusts.
+                return errors
             continue
         if resource.service == "orchestration" and resource.resource == "stack":
             error = wait_for_stack_delete(
@@ -786,6 +791,10 @@ def execute_plan(
             )
             if error:
                 errors.append(f"stack {resource.identifier}: {error}")
+                # A stack that did not reach DELETE_COMPLETE still owns its
+                # dependencies. Retain later-phase resources, including
+                # Keystone trusts, so a retry can finish Heat cleanup.
+                return errors
     return errors
 
 
