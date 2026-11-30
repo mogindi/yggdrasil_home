@@ -26,8 +26,15 @@
   any_errors_fatal: true
   tags: grafana_dashboards
   tasks:
+    - name: Copy Grafana dashboard definitions and importer
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/lma/grafana/"
+        dest: /tmp/yggdrasil-grafana-dashboards/
+        mode: preserve
+
     - name: Import Grafana dashboards
-      script: "{{ playbook_dir }}/../scripts/lma/grafana/import.sh"
+      ansible.builtin.command:
+        cmd: /tmp/yggdrasil-grafana-dashboards/import.sh
       environment:
         IP: localhost
       run_once: true

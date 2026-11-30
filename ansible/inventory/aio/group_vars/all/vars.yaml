@@ -104,6 +104,15 @@ opensearch_default_number_of_replicas: 0
 # Keep the disk watermarks below the full-disk condition while retaining
 # OpenSearch's default read-only protection at the flood stage.
 kolla_custom_configs:
+  # Grafana 13.2+ loads Prometheus as an external plugin. Install it before
+  # dashboard provisioning so PromQL panels are available at startup.
+  grafana:
+    aio:
+      grafana.ini: |
+        [plugin.prometheus]
+        as_external = true
+        [plugins]
+        preinstall_sync = prometheus
   opensearch:
     aio:
       opensearch.yml: |

@@ -108,6 +108,36 @@
       ],
       "title": "Projects reaching each Console area",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false },
+          "mappings": [],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }] }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 18 },
+      "id": 4,
+      "options": { "showHeader": true, "sortBy": [{ "displayName": "event", "desc": false }] },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "PBFA97CFB590B2093" },
+          "editorMode": "code",
+          "expr": "sum by (cohort_week, event, page_category) (yggdrasil_console_funnel_test_projects)",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Analytics pipeline verification (E2E test data)",
+      "type": "table"
     }
   ],
   "refresh": "1m",
@@ -120,6 +150,6 @@
   "timezone": "browser",
   "title": "Yggdrasil Console Analytics",
   "uid": "yggdrasil-console-analytics",
-  "version": 1,
+  "version": 2,
   "weekStart": ""
 }
