@@ -1,0 +1,429 @@
+---
+- name: Validate additional Ceph-backed Cinder volume types
+  hosts: deployment_controller
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    yggdrasil_home_runtime_root: "{{ playbook_dir }}/../.."
+    finops_repo_root: "{{ playbook_dir }}/../../../yggdrasil_finops"
+    openstack_cli: "{{ yggdrasil_home_runtime_root }}/workspace/kolla-venv/bin/openstack"
+    openstack_admin_rc: "{{ yggdrasil_home_runtime_root }}/workspace/etc/kolla/admin-openrc.sh"
+  tasks:
+    - name: Validate and preflight configured extra volume types
+      when: (extra_volume_types | default([])) | length > 0
+      block:
+        - name: Validate extra volume type list
+          ansible.builtin.assert:
+            that:
+              - extra_volume_types is sequence
+              - extra_volume_types is not string
+              - groups['deployment_nodes'] | length > 0
+            fail_msg: >-
+              extra_volume_types must be a list and the inventory must define
+              at least one deployment node.
+
+        - name: Validate each extra volume type
+          ansible.builtin.assert:
+            that:
+              - item is mapping
+              - item.pool_name is defined
+              - item.volume_type_name is defined
+              - item.pool_size is defined
+              - item.pool_size is integer
+              - item.pool_size is not boolean
+              - (item.min_size | default(1)) is integer
+              - (item.min_size | default(1)) is not boolean
+              - item.pool_name is match('^[A-Za-z0-9_-]+$')
+              - item.volume_type_name is match('^[A-Za-z0-9_-]+$')
+              - item.pool_size | int >= 1
+              - item.min_size | default(1) | int >= 1
+              - item.min_size | default(1) | int <= item.pool_size | int
+              - item.pool_size | int <= groups['deployment_nodes'] | length
+            fail_msg: >-
+              Each entry needs safe pool and type names, integer pool_size and
+              min_size values, min_size no greater than pool_size, and a pool
+              size supported by the deployment node count.
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.volume_type_name | default('invalid entry') }}"
+
+        - name: Require unique pool and volume type names
+          ansible.builtin.assert:
+            that:
+              - (extra_volume_types | map(attribute='pool_name') | list | unique | length) == (extra_volume_types | length)
+              - (extra_volume_types | map(attribute='volume_type_name') | list | unique | length) == (extra_volume_types | length)
+            fail_msg: extra_volume_types entries must have unique pool_name and volume_type_name values.
+
+        - name: Reject backend names already configured in Kolla globals
+          ansible.builtin.assert:
+            that:
+              - >-
+                (extra_volume_types | map(attribute='volume_type_name')
+                 | map('regex_replace', '^', 'rbd-') | list
+                 | intersect((kolla_globals | default({})).get('cinder_ceph_backends', [])
+                   | map(attribute='name') | list) | length) == 0
+            fail_msg: >-
+              An extra volume type would reuse a Cinder backend name already
+              defined in kolla_globals.
+
+        - name: Require one centralized price for every configured volume type
+          ansible.builtin.command:
+            argv: "{{ [finops_repo_root ~ '/scripts/configure_cloudkitty_defaults.sh', '--check-volume-type-prices'] + (extra_volume_types | map(attribute='volume_type_name') | list) }}"
+          changed_when: false
+
+        - name: Read the existing OpenStack volume type names
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            "{{ openstack_cli }}" volume type list -f value -c Name
+          args:
+            executable: /bin/bash
+          register: yggdrasil_existing_volume_type_names_result
+          changed_when: false
+
+        - name: Store existing OpenStack volume type names
+          ansible.builtin.set_fact:
+            yggdrasil_existing_volume_type_names: "{{ yggdrasil_existing_volume_type_names_result.stdout_lines }}"
+
+        - name: Read details for configured volume types that already exist
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            "{{ openstack_cli }}" volume type show "{{ item.volume_type_name }}" -f json
+          args:
+            executable: /bin/bash
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.volume_type_name }}"
+          when: item.volume_type_name in yggdrasil_existing_volume_type_names
+          register: yggdrasil_existing_volume_type_details
+          changed_when: false
+
+        - name: Reject volume types with a conflicting public flag or backend
+          ansible.builtin.assert:
+            that:
+              - (item.stdout | from_json).is_public | bool
+              - (item.stdout | from_json).properties.volume_backend_name | default('') == 'rbd-' ~ item.item.volume_type_name
+            fail_msg: >-
+              Existing volume type {{ item.item.volume_type_name }} is not
+              public and mapped to backend rbd-{{ item.item.volume_type_name }};
+              refusing to change an existing type implicitly.
+          loop: "{{ yggdrasil_existing_volume_type_details.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.volume_type_name }}"
+          when: not (item.skipped | default(false))
+
+- name: Create and validate Ceph pools for additional volume types
+  hosts: deployment_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  run_once: true
+  vars:
+    ceph_image: "quay.io/ceph/ceph:v{{ ceph_version }}"
+    cephadm_shell_argv:
+      - cephadm
+      - --image
+      - "{{ ceph_image }}"
+      - shell
+      - --
+  tasks:
+    - name: Ensure Ceph has enough healthy failure domains and configure the pools
+      when: (extra_volume_types | default([])) | length > 0
+      block:
+        - name: Read Ceph cluster status
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'status', '--format', 'json'] }}"
+          register: yggdrasil_ceph_status_result
+          changed_when: false
+
+        - name: Require a healthy Ceph cluster with enough active OSDs
+          ansible.builtin.assert:
+            that:
+              - >-
+                (yggdrasil_ceph_status_result.stdout | from_json).health.status == 'HEALTH_OK'
+                or (
+                  (yggdrasil_ceph_status_result.stdout | from_json).health.status == 'HEALTH_WARN'
+                  and (((yggdrasil_ceph_status_result.stdout | from_json).health.checks | default({})
+                    | dict2items | map(attribute='key') | list | difference(['POOL_APP_NOT_ENABLED']) | length) == 0)
+                  and ((yggdrasil_ceph_status_result.stdout | from_json).health.checks.POOL_APP_NOT_ENABLED.count | default(0) | int) <= 1
+                )
+              - >-
+                ((yggdrasil_ceph_status_result.stdout | from_json).pgmap.pgs_by_state
+                 | selectattr('state_name', 'equalto', 'active+clean')
+                 | map(attribute='count') | map('int') | sum)
+                == (yggdrasil_ceph_status_result.stdout | from_json).pgmap.num_pgs | int
+              - (yggdrasil_ceph_status_result.stdout | from_json).osdmap.num_up_osds | int >= (extra_volume_types | map(attribute='pool_size') | map('int') | max)
+              - (yggdrasil_ceph_status_result.stdout | from_json).osdmap.num_in_osds | int >= (extra_volume_types | map(attribute='pool_size') | map('int') | max)
+            fail_msg: >-
+              Ceph must have all PGs active+clean, enough up/in OSDs for the
+              largest configured pool_size, and no health warning other than
+              at most one POOL_APP_NOT_ENABLED warning before pool creation.
+
+        - name: Read Ceph OSD dump and CRUSH tree
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'dump', '--format', 'json'] }}"
+          register: yggdrasil_ceph_osd_dump
+          changed_when: false
+
+        - name: Read Ceph CRUSH host domains
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'tree', '--format', 'json'] }}"
+          register: yggdrasil_ceph_osd_tree
+          changed_when: false
+
+        - name: Build active OSD and host-domain lists
+          ansible.builtin.set_fact:
+            yggdrasil_ceph_up_in_osd_ids: >-
+              {{ (yggdrasil_ceph_osd_dump.stdout | from_json).osds
+                 | selectattr('up', 'equalto', 1)
+                 | selectattr('in', 'equalto', 1)
+                 | selectattr('weight', 'gt', 0)
+                 | map(attribute='osd') | list }}
+            yggdrasil_ceph_host_nodes: >-
+              {{ (yggdrasil_ceph_osd_tree.stdout | from_json).nodes
+                 | selectattr('type', 'equalto', 'host')
+                 | selectattr('children', 'defined') | list }}
+            yggdrasil_ceph_active_host_domains: []
+
+        - name: Select host domains with at least one up and in OSD
+          ansible.builtin.set_fact:
+            yggdrasil_ceph_active_host_domains: "{{ yggdrasil_ceph_active_host_domains + [item.name] }}"
+          loop: "{{ yggdrasil_ceph_host_nodes }}"
+          loop_control:
+            label: "{{ item.name }}"
+          when: (item.children | map('int') | list | intersect(yggdrasil_ceph_up_in_osd_ids)) | length > 0
+
+        - name: Require enough active host failure domains
+          ansible.builtin.assert:
+            that:
+              - yggdrasil_ceph_active_host_domains | length >= (extra_volume_types | map(attribute='pool_size') | map('int') | max)
+            fail_msg: >-
+              The Ceph CRUSH tree does not have enough host domains with an
+              up/in OSD for the largest configured pool_size.
+
+        - name: Read existing Ceph pool names
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'ls', '--format', 'json'] }}"
+          register: yggdrasil_ceph_pool_names_result
+          changed_when: false
+
+        - name: Read existing pool replica sizes
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'get', item.pool_name, 'size', '--format', 'json'] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          register: yggdrasil_ceph_pool_sizes
+          changed_when: false
+          failed_when: false
+
+        - name: Reject existing pools with a different replica size
+          ansible.builtin.assert:
+            that:
+              - item.item.pool_name not in (yggdrasil_ceph_pool_names_result.stdout | from_json) or item.rc == 0
+              - item.item.pool_name not in (yggdrasil_ceph_pool_names_result.stdout | from_json) or ((item.stdout | from_json).size | int == item.item.pool_size | int)
+            fail_msg: >-
+              Existing Ceph pool {{ item.item.pool_name }} has a different or
+              unreadable size; refusing to change an existing pool implicitly.
+          loop: "{{ yggdrasil_ceph_pool_sizes.results }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+
+        - name: Read existing pool minimum replica sizes
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'get', item.pool_name, 'min_size', '--format', 'json'] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          register: yggdrasil_ceph_pool_min_sizes
+          changed_when: false
+          failed_when: false
+
+        - name: Reject existing pools with a different minimum replica size
+          ansible.builtin.assert:
+            that:
+              - item.item.pool_name not in (yggdrasil_ceph_pool_names_result.stdout | from_json) or item.rc == 0
+              - item.item.pool_name not in (yggdrasil_ceph_pool_names_result.stdout | from_json) or ((item.stdout | from_json).min_size | int == item.item.min_size | default(1) | int)
+            fail_msg: >-
+              Existing Ceph pool {{ item.item.pool_name }} has a different or
+              unreadable min_size; refusing to change an existing pool implicitly.
+          loop: "{{ yggdrasil_ceph_pool_min_sizes.results }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+
+        - name: Create missing Ceph pools
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'create', item.pool_name] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          when: item.pool_name not in (yggdrasil_ceph_pool_names_result.stdout | from_json)
+          register: yggdrasil_ceph_pool_creates
+
+        - name: Set replica size on newly created Ceph pools
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'set', item.item.pool_name, 'size', item.item.pool_size | string] }}"
+          loop: "{{ yggdrasil_ceph_pool_creates.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+          when: not (item.skipped | default(false))
+
+        - name: Set minimum replica size on newly created Ceph pools
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'set', item.item.pool_name, 'min_size', item.item.min_size | default(1) | string] }}"
+          loop: "{{ yggdrasil_ceph_pool_creates.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+          when: not (item.skipped | default(false))
+
+        - name: Enable the RBD application for the configured pools
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'application', 'enable', item.pool_name, 'rbd'] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          changed_when: false
+
+        - name: Initialize RBD metadata in the configured pools
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['rbd', 'pool', 'init', item.pool_name] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          changed_when: false
+
+        - name: Verify configured Ceph pool replica sizes
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'get', item.pool_name, 'size', '--format', 'json'] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          register: yggdrasil_ceph_pool_sizes_final
+          changed_when: false
+
+        - name: Verify configured Ceph pool minimum replica sizes
+          ansible.builtin.command:
+            argv: "{{ cephadm_shell_argv + ['ceph', 'osd', 'pool', 'get', item.pool_name, 'min_size', '--format', 'json'] }}"
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.pool_name }}"
+          register: yggdrasil_ceph_pool_min_sizes_final
+          changed_when: false
+
+        - name: Require the Ceph pools to match their configured replica sizes
+          ansible.builtin.assert:
+            that:
+              - (item.stdout | from_json).size | int == item.item.pool_size | int
+            fail_msg: "Ceph pool {{ item.item.pool_name }} does not have the requested pool_size."
+          loop: "{{ yggdrasil_ceph_pool_sizes_final.results }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+
+        - name: Require the Ceph pools to match their configured minimum sizes
+          ansible.builtin.assert:
+            that:
+              - (item.stdout | from_json).min_size | int == item.item.min_size | default(1) | int
+            fail_msg: "Ceph pool {{ item.item.pool_name }} does not have the requested min_size."
+          loop: "{{ yggdrasil_ceph_pool_min_sizes_final.results }}"
+          loop_control:
+            label: "{{ item.item.pool_name }}"
+
+- name: Configure Cinder backends, volume types, and centralized prices
+  hosts: deployment_controller
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    yggdrasil_home_runtime_root: "{{ playbook_dir }}/../.."
+    finops_repo_root: "{{ playbook_dir }}/../../../yggdrasil_finops"
+    openstack_cli: "{{ yggdrasil_home_runtime_root }}/workspace/kolla-venv/bin/openstack"
+    openstack_admin_rc: "{{ yggdrasil_home_runtime_root }}/workspace/etc/kolla/admin-openrc.sh"
+  tasks:
+    - name: Configure additional Cinder Ceph backends and public volume types
+      when: (extra_volume_types | default([])) | length > 0
+      block:
+        - name: Validate and persist inventory-driven Kolla overrides
+          ansible.builtin.include_tasks:
+            file: ../tasks/kolla_overrides.yml
+          vars:
+            yggdrasil_kolla_config_dir: "{{ yggdrasil_home_runtime_root }}/workspace/etc/kolla"
+            yggdrasil_kolla_overrides_globals_only: true
+
+        - name: Reconfigure Cinder with the additional Ceph backends
+          ansible.builtin.command:
+            argv:
+              - "{{ yggdrasil_home_runtime_root }}/scripts/kolla-ansible/kolla-ansible.sh"
+              - reconfigure
+              - --tags
+              - cinder
+          args:
+            chdir: "{{ yggdrasil_home_runtime_root }}"
+
+        - name: Wait for each new backend pool to register with Cinder
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            "{{ openstack_cli }}" volume backend pool list -f json
+          args:
+            executable: /bin/bash
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "rbd-{{ item.volume_type_name }}"
+          register: yggdrasil_cinder_backend_pools
+          changed_when: false
+          retries: 20
+          delay: 15
+          until: >-
+            (yggdrasil_cinder_backend_pools.stdout | from_json
+             | map(attribute='Name') | select('search', 'rbd-' ~ item.volume_type_name)
+             | list | length) > 0
+
+        - name: Create missing public volume types mapped to their Cinder backends
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            "{{ openstack_cli }}" volume type create --public \
+              --property "volume_backend_name=rbd-{{ item.volume_type_name }}" \
+              "{{ item.volume_type_name }}"
+          args:
+            executable: /bin/bash
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.volume_type_name }}"
+          when: item.volume_type_name not in yggdrasil_existing_volume_type_names
+
+        - name: Read configured OpenStack volume type details after creation
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            "{{ openstack_cli }}" volume type show "{{ item.volume_type_name }}" -f json
+          args:
+            executable: /bin/bash
+          loop: "{{ extra_volume_types }}"
+          loop_control:
+            label: "{{ item.volume_type_name }}"
+          register: yggdrasil_configured_volume_type_details
+          changed_when: false
+
+        - name: Verify public visibility and Cinder backend mapping
+          ansible.builtin.assert:
+            that:
+              - (item.stdout | from_json).is_public | bool
+              - (item.stdout | from_json).properties.volume_backend_name | default('') == 'rbd-' ~ item.item.volume_type_name
+            fail_msg: >-
+              Volume type {{ item.item.volume_type_name }} is not public and
+              mapped to backend rbd-{{ item.item.volume_type_name }}.
+          loop: "{{ yggdrasil_configured_volume_type_details.results }}"
+          loop_control:
+            label: "{{ item.item.volume_type_name }}"
+
+        - name: Reconcile CloudKitty prices for the configured volume types
+          ansible.builtin.shell: |
+            set -euo pipefail
+            source "{{ openstack_admin_rc }}"
+            export OPENSTACK_BIN="{{ openstack_cli }}"
+            bash "{{ finops_repo_root }}/scripts/configure_cloudkitty_defaults.sh" \
+              --volume-type-prices-only \
+              {{ extra_volume_types | map(attribute='volume_type_name') | map('quote') | join(' ') }}
+          args:
+            chdir: "{{ finops_repo_root }}"
+            executable: /bin/bash

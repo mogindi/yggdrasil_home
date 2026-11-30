@@ -7,6 +7,91 @@
       kolla_globals must be a mapping of Kolla Ansible variable names to
       values.
 
+- name: Validate extra volume type configuration
+  ansible.builtin.assert:
+    that:
+      - (extra_volume_types | default([])) is sequence
+      - (extra_volume_types | default([])) is not string
+    fail_msg: extra_volume_types must be a list of Ceph-backed Cinder volume types.
+
+- name: Validate extra volume type entries
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - item.pool_name is defined
+      - item.volume_type_name is defined
+      - item.pool_size is defined
+      - item.pool_size is integer
+      - item.pool_size is not boolean
+      - (item.min_size | default(1)) is integer
+      - (item.min_size | default(1)) is not boolean
+      - item.pool_name is match('^[A-Za-z0-9_-]+$')
+      - item.volume_type_name is match('^[A-Za-z0-9_-]+$')
+    fail_msg: >-
+      Each extra_volume_types entry must define safe pool_name and
+      volume_type_name values and integer pool_size and min_size values.
+  loop: "{{ extra_volume_types | default([]) }}"
+  loop_control:
+    label: "{{ item.volume_type_name | default('invalid entry') }}"
+
+- name: Initialize effective Kolla globals and additional Cinder backends
+  ansible.builtin.set_fact:
+    yggdrasil_effective_kolla_globals: "{{ kolla_globals | default({}) }}"
+    yggdrasil_extra_cinder_ceph_backends: []
+
+- name: Get configured or default Cinder Ceph backends
+  ansible.builtin.set_fact:
+    yggdrasil_existing_cinder_ceph_backends: >-
+      {{ yggdrasil_effective_kolla_globals.get('cinder_ceph_backends', [{
+        'name': yggdrasil_effective_kolla_globals.get('cinder_backend_ceph_name', 'rbd-1'),
+        'backend_name': yggdrasil_effective_kolla_globals.get('cinder_backend_ceph_name', 'rbd-1'),
+        'cluster': yggdrasil_effective_kolla_globals.get('ceph_cluster', 'ceph'),
+        'user': yggdrasil_effective_kolla_globals.get('ceph_cinder_user', 'admin'),
+        'pool': yggdrasil_effective_kolla_globals.get('ceph_cinder_pool_name', 'volumes'),
+        'enabled': yggdrasil_effective_kolla_globals.get('cinder_backend_ceph', true) | bool
+      }]) }}
+  when: (extra_volume_types | default([])) | length > 0
+
+- name: Validate configured Cinder backend names before adding volume types
+  ansible.builtin.assert:
+    that:
+      - yggdrasil_existing_cinder_ceph_backends is sequence
+      - yggdrasil_existing_cinder_ceph_backends is not string
+      - >-
+        (extra_volume_types | map(attribute='volume_type_name')
+         | map('regex_replace', '^', 'rbd-') | list
+         | intersect(yggdrasil_existing_cinder_ceph_backends | map(attribute='name') | list)
+         | length) == 0
+    fail_msg: >-
+      An extra volume type would reuse an existing Cinder backend name. Give it
+      a unique volume_type_name before applying the Kolla overrides.
+  when: (extra_volume_types | default([])) | length > 0
+
+- name: Build additional Cinder Ceph backends
+  ansible.builtin.set_fact:
+    yggdrasil_extra_cinder_ceph_backends: >-
+      {{ yggdrasil_extra_cinder_ceph_backends + [dict(
+        name='rbd-' ~ item.volume_type_name,
+        backend_name='rbd-' ~ item.volume_type_name,
+        cluster=yggdrasil_effective_kolla_globals.get('ceph_cluster', 'ceph'),
+        user=yggdrasil_effective_kolla_globals.get('ceph_cinder_user', 'admin'),
+        pool=item.pool_name,
+        enabled=yggdrasil_effective_kolla_globals.get('cinder_backend_ceph', true) | bool
+      )] }}
+  loop: "{{ extra_volume_types | default([]) }}"
+  loop_control:
+    label: "{{ item.volume_type_name }}"
+  when: (extra_volume_types | default([])) | length > 0
+
+- name: Add extra volume backends to effective Kolla globals
+  ansible.builtin.set_fact:
+    yggdrasil_effective_kolla_globals: >-
+      {{ yggdrasil_effective_kolla_globals | combine({
+        'cinder_ceph_backends':
+          yggdrasil_existing_cinder_ceph_backends + yggdrasil_extra_cinder_ceph_backends
+      }) }}
+  when: (extra_volume_types | default([])) | length > 0
+
 - name: Validate Kolla custom config service definitions
   ansible.builtin.assert:
     that:
@@ -19,10 +104,12 @@
   loop: "{{ (kolla_custom_configs | default({})) | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Initialize the current custom-config path list
   ansible.builtin.set_fact:
     yggdrasil_custom_config_paths: []
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Validate Kolla custom config host and file definitions
   ansible.builtin.include_tasks:
@@ -35,6 +122,7 @@
     loop_var: kolla_custom_service
     label: "{{ kolla_custom_service.key }}"
   tags: configure
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Ensure the Kolla globals.d directory exists
   ansible.builtin.file:
@@ -46,26 +134,29 @@
   ansible.builtin.file:
     path: "{{ yggdrasil_kolla_config_dir }}/globals.d/99-yggdrasil-ansible.yml"
     state: absent
-  when: (kolla_globals | default({})) | length == 0
+  when: yggdrasil_effective_kolla_globals | length == 0
 
 - name: Render inventory-defined global Kolla overrides
   ansible.builtin.copy:
     dest: "{{ yggdrasil_kolla_config_dir }}/globals.d/99-yggdrasil-ansible.yml"
-    content: "{{ kolla_globals | default({}) | to_nice_yaml(indent=2, width=1000) }}"
+    content: "{{ yggdrasil_effective_kolla_globals | to_nice_yaml(indent=2, width=1000) }}"
     mode: '0644'
-  when: (kolla_globals | default({})) | length > 0
+  when: yggdrasil_effective_kolla_globals | length > 0
   no_log: true
 
 - name: Check for the previous custom-config manifest
   ansible.builtin.stat:
     path: "{{ yggdrasil_kolla_config_dir }}/.yggdrasil-custom-configs"
   register: yggdrasil_custom_config_manifest_stat
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Read the previous custom-config manifest
   ansible.builtin.slurp:
     src: "{{ yggdrasil_kolla_config_dir }}/.yggdrasil-custom-configs"
   register: yggdrasil_custom_config_manifest
-  when: yggdrasil_custom_config_manifest_stat.stat.exists
+  when:
+    - not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
+    - yggdrasil_custom_config_manifest_stat.stat.exists
   no_log: true
 
 - name: Build the previous custom-config path list
@@ -73,7 +164,9 @@
     yggdrasil_previous_custom_config_paths: >-
       {{ (yggdrasil_custom_config_manifest.content | b64decode
           | replace('\n', yggdrasil_custom_config_newline)).splitlines() }}
-  when: yggdrasil_custom_config_manifest_stat.stat.exists
+  when:
+    - not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
+    - yggdrasil_custom_config_manifest_stat.stat.exists
   vars:
     # Under Ansible's templating behavior, '\n' matches the literal
     # backslash-n emitted by the previous manifest implementation.
@@ -82,7 +175,9 @@
 - name: Initialize the previous custom-config path list
   ansible.builtin.set_fact:
     yggdrasil_previous_custom_config_paths: []
-  when: not yggdrasil_custom_config_manifest_stat.stat.exists
+  when:
+    - not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
+    - not yggdrasil_custom_config_manifest_stat.stat.exists
 
 - name: Validate managed custom-config paths before cleanup
   ansible.builtin.assert:
@@ -92,6 +187,7 @@
   loop: "{{ yggdrasil_previous_custom_config_paths }}"
   loop_control:
     label: "{{ item }}"
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Remove custom-config files no longer present in inventory
   ansible.builtin.file:
@@ -102,6 +198,7 @@
        | difference(yggdrasil_custom_config_paths) }}
   loop_control:
     label: "{{ item }}"
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Render inventory-defined Kolla custom configs
   ansible.builtin.include_tasks:
@@ -114,6 +211,7 @@
     loop_var: kolla_custom_service
     label: "{{ kolla_custom_service.key }}"
   tags: configure
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)
 
 - name: Write the generated custom-config manifest
   ansible.builtin.copy:
@@ -123,3 +221,4 @@
     mode: '0644'
   vars:
     yggdrasil_custom_config_newline: "\n"
+  when: not (yggdrasil_kolla_overrides_globals_only | default(false) | bool)

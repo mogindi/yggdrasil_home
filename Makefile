@@ -116,6 +116,15 @@ free-disk-space:
 openstack-opensearch-replicas:
 	ansible-playbook ansible/openstack_initialize/opensearch_replicas.yml $(VAULT_ARGS) $(ARGS)
 
+YGGDRASIL_HOME_RUNTIME_ROOT ?= $(CURDIR)
+FINOPS_REPO_ROOT ?= $(CURDIR)/../yggdrasil_finops
+.PHONY: openstack-extra-volume-types
+openstack-extra-volume-types:
+	@test -n "$(INVENTORY)" || (echo "INVENTORY is required, for example: make openstack-extra-volume-types INVENTORY=ansible/inventory/production/ansible_inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/openstack_initialize/extra_volume_types.yml $(VAULT_ARGS) \
+		-e yggdrasil_home_runtime_root="$(YGGDRASIL_HOME_RUNTIME_ROOT)" \
+		-e finops_repo_root="$(FINOPS_REPO_ROOT)" $(ARGS)
+
 .PHONY: openstack-rgpu-guard
 openstack-rgpu-guard:
 	ansible-playbook -i ../yggdrasil_inventory/aio/ansible_inventory ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) $(ARGS)

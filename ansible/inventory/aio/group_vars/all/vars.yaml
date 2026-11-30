@@ -87,6 +87,9 @@ storage_ceph_rgw_frontend_port: 6780
 openstack_ceph_rgw_vip_port: 6780
 
 openstack_release: 2025.2
+# AIO has a single Ceph failure domain, so it does not expose the replicated
+# production volume backend.
+extra_volume_types: []
 # Keep Kolla's defaults at 2 GiB/14 days for other inventories.  The AIO
 # profile uses smaller MariaDB log allocations to reduce its local footprint.
 kolla_globals:
