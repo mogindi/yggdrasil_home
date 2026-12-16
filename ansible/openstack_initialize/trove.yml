@@ -78,6 +78,23 @@
             --image-tags trove,postgres \
             --active --default
 
+        # Register an isolated guest image. Existing PostgreSQL and MySQL
+        # instances keep their original images and datastore versions.
+        source "{{ playbook_dir }}/../../scripts/openstack/postgresql-image.sh"
+        pg_image_url="${TROVE_POSTGRESQL_GUEST_IMAGE_URL:-https://tarballs.opendev.org/openstack/trove/images/trove-master-guest-ubuntu-noble.qcow2}"
+        pg_image_name=$(postgresql_guest_image_name "{{ playbook_dir }}/../../scripts/openstack/trove-postgresql" "$pg_image_url")
+        pg_image_id=$(openstack image show "$pg_image_name" -f value -c id)
+        pg_version_id=$(openstack datastore version show --datastore postgresql 17-yggdrasil -f value -c id 2>/dev/null || true)
+        pg_registry=trove.guestagent.datastore.postgres.yggdrasil_manager.YggdrasilPostgresManager
+        pg_strategy=trove.guestagent.strategies.replication.postgresql.PostgresqlReplicationStreaming
+        if [[ -z "$pg_version_id" ]]; then
+          openstack datastore version create 17-yggdrasil postgresql postgresql "$pg_image_id" \
+            --version-number 17 --registry-ext "$pg_registry" --repl-strategy "$pg_strategy" --active
+        else
+          openstack datastore version set "$pg_version_id" --image "$pg_image_id" \
+            --registry-ext "$pg_registry" --repl-strategy "$pg_strategy" --enable
+        fi
+
         openstack datastore version show --datastore mysql 8.4 || openstack datastore version create 8.4 mysql mysql "" \
             --image-tags trove,mysql \
             --active --default

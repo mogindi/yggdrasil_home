@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -xe
+set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -86,10 +86,20 @@ upload_trove_mongodb_image() {
     "$force_rebuild"
 }
 
+upload_trove_postgresql_image() {
+  local image_url="${TROVE_POSTGRESQL_GUEST_IMAGE_URL:-https://tarballs.opendev.org/openstack/trove/images/trove-master-guest-ubuntu-noble.qcow2}"
+  source "$SCRIPT_DIR/postgresql-image.sh"
+  build_trove_postgresql_image "$SCRIPT_DIR/trove-postgresql" "$image_url"
+}
+
 case "${1:-}" in
   "") ;;
   --noble-only)
     upload_ubuntu_noble_image
+    exit 0
+    ;;
+  --trove-postgresql)
+    upload_trove_postgresql_image
     exit 0
     ;;
   --trove-mongodb)
@@ -97,7 +107,7 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    echo "Usage: $0 [--noble-only|--trove-mongodb]" >&2
+    echo "Usage: $0 [--noble-only|--trove-mongodb|--trove-postgresql]" >&2
     exit 2
     ;;
 esac

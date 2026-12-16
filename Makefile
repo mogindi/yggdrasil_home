@@ -192,12 +192,15 @@ openstack-manila:
 #	scripts/tests/manila.sh
 	ansible-playbook ansible/openstack_initialize/manila.yml $(VAULT_ARGS) $(ARGS)
 
-openstack-trove: openstack-trove-mongodb-image
+openstack-trove: openstack-trove-mongodb-image openstack-trove-postgresql-image
 #	scripts/tests/trove_postgres.sh
 	ansible-playbook ansible/openstack_initialize/trove.yml $(VAULT_ARGS) $(ARGS)
 
 openstack-trove-mongodb-image:
 	scripts/openstack/upload-images.sh --trove-mongodb
+
+openstack-trove-postgresql-image:
+	scripts/openstack/upload-images.sh --trove-postgresql
 
 openstack-trove-mongodb-test:
 	ansible-playbook ansible/openstack_initialize/trove_mongodb.yml $(VAULT_ARGS) $(ARGS)
