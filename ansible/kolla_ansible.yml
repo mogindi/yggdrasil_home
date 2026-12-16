@@ -103,6 +103,7 @@
         OPENSTACK_DESIGNATE_FORWARDERS_SECOND_ADDRESS: "{{ openstack_designate_forwarders_second_address }}"
         OPENSTACK_CEPH_RGW_HOSTS: "{{ openstack_ceph_rgw_hosts }}"
         OPENSTACK_WORKER_COUNT: "{{ openstack_worker_count }}"
+        TROVE_API_WORKERS: "{{ openstack_trove_api_workers | default(4) }}"
         OPENSTACK_NOVA_COMPUTE_MONITORS: "{{ openstack_nova_compute_monitors | default('cpu.virt_driver') }}"
         OPENSTACK_NOVA_METRICS_WEIGHT_SETTING: "{{ openstack_nova_metrics_weight_setting | default('cpu.percent=-1.0') }}"
         OPENSTACK_ZUN_KATA_ENABLED: "{{ openstack_zun_kata_enabled | default(false) }}"
