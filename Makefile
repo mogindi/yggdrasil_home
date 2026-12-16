@@ -130,6 +130,11 @@ openstack-rgpu-guard:
 	ansible-playbook -i ../yggdrasil_inventory/aio/ansible_inventory ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) $(ARGS)
 	ansible-playbook -i ../yggdrasil_inventory/aio/ansible_inventory ansible/openstack_initialize/nova_rgpu_guard.yml $(VAULT_ARGS) -e nova_rgpu_force_reconfigure=true $(ARGS)
 
+.PHONY: openstack-zun-wsproxy-timeout
+openstack-zun-wsproxy-timeout:
+	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/configure_zun_wsproxy_haproxy.yml $(VAULT_ARGS) $(ARGS)
+
 openstack-roles: kollaansible-postdeploy openstack-client-install
 	OPENSTACK_KOLLA_WORKSPACE="$(CURDIR)/workspace" \
 	OPENSTACK_ROLES="$(OPENSTACK_ROLES)" \

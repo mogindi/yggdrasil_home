@@ -1,0 +1,9 @@
+#jinja2: lstrip_blocks: True
+{# Render Kolla's own template to preserve its frontend and multi-node routing. #}
+{% set haproxy = {} %}
+{% for name, settings in service.haproxy.items() %}
+{% set extra = (settings.backend_http_extra | default([])) + ['timeout tunnel 30m'] %}
+{% set _ = haproxy.update({name: settings | combine({'backend_http_extra': extra})}) %}
+{% endfor %}
+{% set service = service | combine({'haproxy': haproxy}) %}
+{{ lookup('ansible.builtin.template', 'haproxy_single_service_split.cfg.j2', template_vars={'service': service}, convert_data=False) }}

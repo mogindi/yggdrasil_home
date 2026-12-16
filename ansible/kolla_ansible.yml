@@ -126,6 +126,12 @@
         yggdrasil_kolla_config_dir: "{{ playbook_dir }}/../workspace/etc/kolla"
       tags: configure
 
+    - name: Configure the Zun WebSocket tunnel timeout
+      ansible.builtin.import_tasks: tasks/zun_wsproxy_haproxy.yml
+      vars:
+        yggdrasil_kolla_config_dir: "{{ playbook_dir }}/../workspace/etc/kolla"
+      tags: configure
+
     - name: Run kolla-ansible
       debug:
         msg: 
