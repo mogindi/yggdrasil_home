@@ -1,0 +1,147 @@
+---
+- name: Configure the Zun WebSocket tunnel timeout
+  hosts: deployment_controller
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    yggdrasil_kolla_config_dir: "{{ playbook_dir }}/../workspace/etc/kolla"
+  tasks:
+    - name: Install the Kolla HAProxy override
+      ansible.builtin.import_tasks: tasks/zun_wsproxy_haproxy.yml
+
+    - name: Reconfigure HAProxy with the Zun service override
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/kolla-ansible/kolla-ansible.sh"
+          - reconfigure
+          - --tags
+          - haproxy
+          - --extra-vars
+          - "node_custom_config={{ yggdrasil_kolla_config_dir }}/config kolla_serial=1"
+      args:
+        chdir: "{{ playbook_dir }}/.."
+
+- name: Find HAProxy nodes
+  hosts: deployment_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Find HAProxy containers on the deployment nodes
+      ansible.builtin.command:
+        argv:
+          - docker
+          - container
+          - ls
+          - --all
+          - --quiet
+          - --filter
+          - name=^/haproxy$
+      register: haproxy_container
+      changed_when: false
+
+    - name: Confirm at least one HAProxy container was found
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_play_hosts_all | map('extract', hostvars, 'haproxy_container')
+            | map(attribute='stdout') | select | list | length > 0
+        fail_msg: No HAProxy container was found on the deployment nodes.
+      run_once: true
+
+- name: Activate and verify the Zun WebSocket timeout
+  hosts: deployment_nodes
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Apply the timeout on HAProxy nodes
+      when: haproxy_container.stdout | length > 0
+      block:
+        - name: Read the staged Zun WebSocket configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - var/lib/kolla/config_files/services.d/zun-wsproxy.cfg
+          register: staged_zun_wsproxy_config
+          changed_when: false
+
+        - name: Confirm the staged internal backend uses the tunnel timeout
+          ansible.builtin.assert:
+            that:
+              - "'backend zun_wsproxy_back' in staged_zun_wsproxy_config.stdout.splitlines()"
+              - >-
+                'timeout tunnel 30m' in
+                staged_zun_wsproxy_config.stdout.split('\nbackend zun_wsproxy_back', 1)[1]
+                .split('\nbackend ', 1)[0].splitlines() | map('trim') | list
+            fail_msg: The staged Zun WebSocket backend is missing its 30-minute tunnel timeout.
+
+        - name: Read the running Zun WebSocket configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - etc/haproxy/services.d/zun-wsproxy.cfg
+          register: running_zun_wsproxy_config
+          changed_when: false
+
+        - name: Activate the staged configuration when it differs
+          when: running_zun_wsproxy_config.stdout != staged_zun_wsproxy_config.stdout
+          block:
+            - name: Validate the staged HAProxy configuration
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - exec
+                  - haproxy
+                  - haproxy
+                  - -c
+                  - -f
+                  - var/lib/kolla/config_files/haproxy.cfg
+                  - -f
+                  - var/lib/kolla/config_files/services.d
+              changed_when: false
+
+            - name: Restart HAProxy to load the staged configuration
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - restart
+                  - haproxy
+
+            - name: Wait for HAProxy to become healthy
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - inspect
+                  - --format
+                  - '{% raw %}{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}{% endraw %}'
+                  - haproxy
+              register: haproxy_health
+              changed_when: false
+              until: haproxy_health.stdout in ['healthy', 'running']
+              retries: 60
+              delay: 2
+
+        - name: Read the activated Zun WebSocket configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - etc/haproxy/services.d/zun-wsproxy.cfg
+          register: activated_zun_wsproxy_config
+          changed_when: false
+
+        - name: Verify the running configuration matches the staged configuration
+          ansible.builtin.assert:
+            that:
+              - activated_zun_wsproxy_config.stdout == staged_zun_wsproxy_config.stdout
+            fail_msg: HAProxy did not load the staged Zun WebSocket configuration.
