@@ -46,6 +46,7 @@
         - scripts/kolla-ansible/patch-zun-cri-capsule-stats.py
         - scripts/kolla-ansible/patch-zun-cri-v1.py
         - scripts/kolla-ansible/patch-zun-wsproxy-mtls.py
+        - scripts/kolla-ansible/patch-zun-wsproxy-heartbeat.py
         - scripts/kolla-ansible/patch-ceilometer-gnocchi-resource.py
         - scripts/kolla-ansible/patch-ceilometer-zun-capsule.py
         - scripts/kolla-ansible/cloudkitty-metrics.yml

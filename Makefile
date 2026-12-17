@@ -69,6 +69,11 @@ cephadm-deploy:
 kollaansible-images:
 	ansible-playbook ansible/prepare_images.yml $(VAULT_ARGS) $(ARGS)
 
+.PHONY: kollaansible-zun-wsproxy-image
+kollaansible-zun-wsproxy-image:
+	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/prepare_zun_wsproxy_image.yml $(VAULT_ARGS) $(ARGS)
+
 kollaansible-prepare-full:
 	ansible-playbook ansible/kolla_ansible.yml $(VAULT_ARGS) $(ARGS)
 
