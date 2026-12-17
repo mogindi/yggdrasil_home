@@ -69,6 +69,11 @@ cephadm-deploy:
 kollaansible-images:
 	ansible-playbook ansible/prepare_images.yml $(VAULT_ARGS) $(ARGS)
 
+.PHONY: kollaansible-zun-wsproxy-image
+kollaansible-zun-wsproxy-image:
+	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/prepare_zun_wsproxy_image.yml $(VAULT_ARGS) $(ARGS)
+
 kollaansible-prepare-full:
 	ansible-playbook ansible/kolla_ansible.yml $(VAULT_ARGS) $(ARGS)
 
@@ -132,6 +137,11 @@ openstack-rgpu-guard:
 	ansible-playbook -i "$(INVENTORY)" ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) -e yggdrasil_home_runtime_root="$(YGGDRASIL_HOME_RUNTIME_ROOT)" $(ARGS)
 	ansible-playbook -i "$(INVENTORY)" ansible/openstack_initialize/nova_rgpu_guard.yml $(VAULT_ARGS) -e nova_rgpu_force_reconfigure=true -e yggdrasil_home_runtime_root="$(YGGDRASIL_HOME_RUNTIME_ROOT)" $(ARGS)
 
+.PHONY: openstack-zun-wsproxy-timeout
+openstack-zun-wsproxy-timeout:
+	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/configure_zun_wsproxy_haproxy.yml $(VAULT_ARGS) $(ARGS)
+
 openstack-roles: kollaansible-postdeploy openstack-client-install
 	OPENSTACK_KOLLA_WORKSPACE="$(CURDIR)/workspace" \
 	OPENSTACK_ROLES="$(OPENSTACK_ROLES)" \
@@ -189,12 +199,15 @@ openstack-manila:
 #	scripts/tests/manila.sh
 	ansible-playbook ansible/openstack_initialize/manila.yml $(VAULT_ARGS) $(ARGS)
 
-openstack-trove: openstack-trove-mongodb-image
+openstack-trove: openstack-trove-mongodb-image openstack-trove-postgresql-image
 #	scripts/tests/trove_postgres.sh
 	ansible-playbook ansible/openstack_initialize/trove.yml $(VAULT_ARGS) $(ARGS)
 
 openstack-trove-mongodb-image:
 	scripts/openstack/upload-images.sh --trove-mongodb
+
+openstack-trove-postgresql-image:
+	scripts/openstack/upload-images.sh --trove-postgresql
 
 openstack-trove-mongodb-test:
 	ansible-playbook ansible/openstack_initialize/trove_mongodb.yml $(VAULT_ARGS) $(ARGS)

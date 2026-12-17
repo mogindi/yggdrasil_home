@@ -1,0 +1,85 @@
+---
+- name: Prepare the custom Zun WebSocket proxy image
+  hosts: deployment_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    image_version: "{{ openstack_release }}-ubuntu-{% if (openstack_release|string) == '2025.2' %}noble{% else %}jammy{% endif %}"
+    zun_wsproxy_image: "quay.io/openstack.kolla/zun-wsproxy:{{ image_version }}"
+    patch_scripts:
+      - name: patch-zun-wsproxy-mtls.py
+        marker: customize-zun-wsproxy-mtls-v1.done
+      - name: patch-zun-wsproxy-heartbeat.py
+        marker: customize-zun-wsproxy-heartbeat-v1.done
+  tasks:
+    - name: Create temporary Zun wsproxy image build directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: zun-wsproxy-image
+      register: image_build_dir
+
+    - name: Customize the Zun wsproxy image
+      block:
+        - name: Stage Zun wsproxy patch scripts
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../scripts/kolla-ansible/{{ item.name }}"
+            dest: "{{ image_build_dir.path }}/{{ item.name }}"
+            mode: preserve
+          loop: "{{ patch_scripts }}"
+
+        - name: Pull base Zun wsproxy image if it is missing
+          ansible.builtin.shell: |
+            docker image inspect "{{ zun_wsproxy_image }}" >/dev/null 2>&1 || \
+              docker pull "{{ zun_wsproxy_image }}"
+          args:
+            executable: /bin/bash
+
+        - name: Start temporary Zun wsproxy image container
+          ansible.builtin.shell: |
+            docker rm -f tmp_build >/dev/null 2>&1 || true
+            docker run -it -d --network host -u root --name tmp_build \
+              "{{ zun_wsproxy_image }}" bash
+          args:
+            executable: /bin/bash
+
+        - name: Copy patch scripts into the temporary image container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - cp
+              - "{{ image_build_dir.path }}/{{ item.name }}"
+              - "tmp_build:/tmp/{{ item.name }}"
+          loop: "{{ patch_scripts }}"
+
+        - name: Apply each Zun wsproxy image patch
+          ansible.builtin.shell: |
+            set -euo pipefail
+            if ! docker exec tmp_build test -f "{{ item.marker }}"; then
+              docker exec tmp_build /var/lib/kolla/venv/bin/python \
+                "/tmp/{{ item.name }}"
+              docker exec tmp_build touch "{{ item.marker }}"
+              docker commit \
+                -c 'ENTRYPOINT ["dumb-init", "--"]' \
+                -c 'CMD ["kolla_start"]' \
+                tmp_build "{{ zun_wsproxy_image }}"
+            fi
+          args:
+            executable: /bin/bash
+          loop: "{{ patch_scripts }}"
+          loop_control:
+            label: "{{ item.marker }}"
+      always:
+        - name: Remove temporary Zun wsproxy image container
+          ansible.builtin.command:
+            argv:
+              - docker
+              - rm
+              - -f
+              - tmp_build
+          failed_when: false
+          changed_when: false
+
+        - name: Remove temporary Zun wsproxy build directory
+          ansible.builtin.file:
+            path: "{{ image_build_dir.path }}"
+            state: absent

@@ -197,6 +197,9 @@ set_global_config openstack_service_workers "$OPENSTACK_WORKER_COUNT"
 set_global_config skyline_gunicorn_workers 4
 set_global_config gnocchi_api_workers 4
 set_global_config heat_api_workers 4
+# Trove's WSGI workers also serve health checks during database operations.
+# Capability discovery can issue concurrent read requests from the Console.
+set_global_config trove_api_workers "${TROVE_API_WORKERS:-4}"
 set_global_config openstack_service_rpc_workers "$OPENSTACK_WORKER_COUNT"
 
 set_global_config disable_firewall no

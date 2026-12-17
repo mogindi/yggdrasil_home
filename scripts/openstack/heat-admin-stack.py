@@ -390,7 +390,7 @@ def _require_missing_delegated_trust_roles(
         pass
 
     try:
-        groups = system_admin.identity.user_groups(trustor_user_id)
+        groups = system_admin.identity.groups.list(user=trustor_user_id)
     except keystone_not_found:
         # Keystone no longer has this trustor, so it cannot inherit group roles.
         groups = []

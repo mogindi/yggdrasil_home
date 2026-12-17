@@ -1,0 +1,12 @@
+---
+- name: Ensure the Kolla HAProxy service override directory exists
+  ansible.builtin.file:
+    path: "{{ yggdrasil_kolla_config_dir }}/config/haproxy-config"
+    state: directory
+    mode: '0755'
+
+- name: Install the Zun WebSocket tunnel timeout for Kolla HAProxy
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/templates/zun_wsproxy_haproxy.cfg.j2"
+    dest: "{{ yggdrasil_kolla_config_dir }}/config/haproxy-config/zun-wsproxy.cfg"
+    mode: '0640'

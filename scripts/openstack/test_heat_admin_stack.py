@@ -198,7 +198,7 @@ class DeleteTests(unittest.TestCase):
                 get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
             ),
             role_assignments=SimpleNamespace(list=assignments),
-            user_groups=mock.Mock(return_value=[]),
+            groups=SimpleNamespace(list=mock.Mock(return_value=[])),
             roles=SimpleNamespace(
                 find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
             ),
@@ -232,7 +232,7 @@ class DeleteTests(unittest.TestCase):
             role_assignments=SimpleNamespace(
                 list=mock.Mock(return_value=[direct_assignment])
             ),
-            user_groups=mock.Mock(return_value=[]),
+            groups=SimpleNamespace(list=mock.Mock(return_value=[])),
             roles=SimpleNamespace(
                 find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
             ),
@@ -256,7 +256,7 @@ class DeleteTests(unittest.TestCase):
                 get=mock.Mock(return_value=SimpleNamespace(domain_id="domain-1"))
             ),
             role_assignments=SimpleNamespace(list=assignments),
-            user_groups=mock.Mock(return_value=[]),
+            groups=SimpleNamespace(list=mock.Mock(return_value=[])),
             roles=SimpleNamespace(
                 find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
             ),
@@ -284,7 +284,7 @@ class DeleteTests(unittest.TestCase):
             scope={"project": {"id": PROJECT_ID}},
             role={"id": "member-role"},
         )
-        user_groups = mock.Mock(return_value=[{"id": "customer-group"}])
+        groups_list = mock.Mock(return_value=[{"id": "customer-group"}])
         identity = SimpleNamespace(
             trusts=SimpleNamespace(get=mock.Mock(return_value=trust)),
             projects=SimpleNamespace(
@@ -293,7 +293,7 @@ class DeleteTests(unittest.TestCase):
             role_assignments=SimpleNamespace(
                 list=mock.Mock(side_effect=[[], [group_assignment]])
             ),
-            user_groups=user_groups,
+            groups=SimpleNamespace(list=groups_list),
             roles=SimpleNamespace(
                 find=mock.Mock(return_value=SimpleNamespace(id="locked-role"))
             ),
@@ -308,7 +308,7 @@ class DeleteTests(unittest.TestCase):
                 keystone_not_found=LookupError,
             )
 
-        user_groups.assert_called_once_with("customer-user")
+        groups_list.assert_called_once_with(user="customer-user")
         self.assertEqual(
             [call.kwargs for call in identity.role_assignments.list.call_args_list],
             [

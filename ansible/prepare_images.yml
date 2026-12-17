@@ -46,6 +46,7 @@
         - scripts/kolla-ansible/patch-zun-cri-capsule-stats.py
         - scripts/kolla-ansible/patch-zun-cri-v1.py
         - scripts/kolla-ansible/patch-zun-wsproxy-mtls.py
+        - scripts/kolla-ansible/patch-zun-wsproxy-heartbeat.py
         - scripts/kolla-ansible/patch-ceilometer-gnocchi-resource.py
         - scripts/kolla-ansible/patch-ceilometer-zun-capsule.py
         - scripts/kolla-ansible/cloudkitty-metrics.yml
@@ -195,6 +196,13 @@
                 dest: /tmp/patch-zun-wsproxy-mtls.py
             custom_cmds: |
               /var/lib/kolla/venv/bin/python /tmp/patch-zun-wsproxy-mtls.py
+          - image: quay.io/openstack.kolla/zun-wsproxy:{{ image_version }}
+            customize_marker: customize-zun-wsproxy-heartbeat-v1.done
+            custom_files:
+              - src: scripts/kolla-ansible/patch-zun-wsproxy-heartbeat.py
+                dest: /tmp/patch-zun-wsproxy-heartbeat.py
+            custom_cmds: |
+              /var/lib/kolla/venv/bin/python /tmp/patch-zun-wsproxy-heartbeat.py
           - image: quay.io/openstack.kolla/horizon:{{ image_version }}
             custom_cmds: |
               apt update
@@ -350,6 +358,13 @@
                 dest: /tmp/patch-zun-wsproxy-mtls.py
             custom_cmds: |
               /var/lib/kolla/venv/bin/python /tmp/patch-zun-wsproxy-mtls.py
+          - image: quay.io/openstack.kolla/zun-wsproxy:{{ image_version }}
+            customize_marker: customize-zun-wsproxy-heartbeat-v1.done
+            custom_files:
+              - src: scripts/kolla-ansible/patch-zun-wsproxy-heartbeat.py
+                dest: /tmp/patch-zun-wsproxy-heartbeat.py
+            custom_cmds: |
+              /var/lib/kolla/venv/bin/python /tmp/patch-zun-wsproxy-heartbeat.py
           - image: quay.io/openstack.kolla/trove-api:{{ image_version }}
             customize_marker: customize-trove-mongodb-topology-v8.done
             custom_files:
