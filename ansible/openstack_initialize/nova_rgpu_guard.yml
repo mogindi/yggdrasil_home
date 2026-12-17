@@ -36,6 +36,47 @@
           vaulted yggdrasil-rgpu-reader credential from yggdrasil_inventory.
       no_log: true
 
+    - name: Read the current Nova RGPU guard state
+      ansible.builtin.command:
+        argv:
+          - "{{ yggdrasil_home_runtime_root_effective }}/workspace/kolla-venv/bin/python"
+          - -c
+          - |
+            import configparser
+            import json
+            import sys
+
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            parser.read(sys.argv[1])
+            section = "yggdrasil_rgpu_guard"
+            enabled = parser.get(section, "enabled", fallback="false").lower() in {
+                "true", "yes", "1"
+            }
+            flavor_ids = [
+                value.strip()
+                for value in parser.get(section, "rgpu_flavor_ids", fallback="").split(",")
+                if value.strip()
+            ]
+            print(json.dumps({"enabled": enabled, "flavor_ids": flavor_ids}))
+          - "{{ kolla_config_dir }}/config/nova.conf"
+      register: current_rgpu_guard_state
+      changed_when: false
+      no_log: true
+
+    - name: Keep the current RGPU IDs when the guard is already active
+      ansible.builtin.set_fact:
+        current_rgpu_guard: "{{ current_rgpu_guard_state.stdout | from_json }}"
+      no_log: true
+
+    - name: Validate the existing RGPU guard has all configured flavor IDs
+      ansible.builtin.assert:
+        that:
+          - not (current_rgpu_guard.enabled | bool) or current_rgpu_guard.flavor_ids | length == rgpu_flavors | length
+        fail_msg: >-
+          The active Nova RGPU guard configuration does not contain all five
+          flavor IDs; recover the flavor IDs before rerunning this deployment.
+      no_log: true
+
     - name: Confirm the Heat reader identity and role exist
       ansible.builtin.shell: >-
         source workspace/kolla-venv/bin/activate &&
@@ -56,7 +97,7 @@
           - -f
           - value
           - -c
-          - expires
+          - id
       args:
         chdir: "{{ yggdrasil_home_runtime_root_effective }}"
       environment:
@@ -71,6 +112,7 @@
         OS_REGION_NAME: "{{ openstack_region }}"
       changed_when: false
       no_log: true
+      register: rgpu_reader_token
 
     - name: Ensure RGPU flavors exist for approved Heat launches
       ansible.builtin.shell: >-
@@ -83,6 +125,7 @@
         executable: /bin/bash
       register: rgpu_flavors_prepare
       changed_when: '"Creating public flavor" in rgpu_flavors_prepare.stdout'
+      when: not (current_rgpu_guard.enabled | bool)
 
     - name: Read Fedora CoreOS image record
       ansible.builtin.shell: >-
@@ -114,6 +157,22 @@
       loop: "{{ rgpu_flavors }}"
       register: rgpu_flavor_records
       changed_when: false
+      when: not (current_rgpu_guard.enabled | bool)
+
+    - name: Initialize RGPU flavor records from the active guard configuration
+      ansible.builtin.set_fact:
+        rgpu_flavor_records:
+          results: []
+      when: current_rgpu_guard.enabled | bool
+      no_log: true
+
+    - name: Reuse RGPU flavor IDs from the active guard configuration
+      ansible.builtin.set_fact:
+        rgpu_flavor_records:
+          results: "{{ rgpu_flavor_records.results + [{'stdout': item}] }}"
+      loop: "{{ current_rgpu_guard.flavor_ids }}"
+      when: current_rgpu_guard.enabled | bool
+      no_log: true
 
     - name: Ensure Kolla configuration paths exist
       ansible.builtin.file:
@@ -320,14 +379,36 @@
         approved_coreos_server_template_file.changed or
         rgpu_flavors_prepare.changed
 
-    - name: Verify RGPU flavors remain available to Heat after guard activation
-      ansible.builtin.shell: >-
-        set -euo pipefail;
-        source workspace/kolla-venv/bin/activate;
-        source workspace/etc/kolla/admin-openrc.sh;
-        bash scripts/create_rgpu_flavors.sh
-      args:
-        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
-        executable: /bin/bash
-      register: public_flavors
-      changed_when: '"Creating public flavor" in public_flavors.stdout'
+    - name: Read RGPU flavors through the private trusted Heat listener
+      ansible.builtin.uri:
+        url: "{{ internal_nova_admin_url }}/flavors/detail"
+        method: GET
+        headers:
+          X-Auth-Token: "{{ rgpu_reader_token.stdout | trim }}"
+          X-Yggdrasil-Heat-Authorization: "{{ nova_rgpu_heat_secret }}"
+        status_code: 200
+        return_content: true
+        timeout: 10
+      delegate_to: "{{ groups['deployment_nodes'][0] }}"
+      register: nova_rgpu_heat_flavors
+      changed_when: false
+      no_log: true
+
+    - name: Verify Heat can still see each configured RGPU flavor ID
+      ansible.builtin.assert:
+        that:
+          - >-
+            (
+              nova_rgpu_heat_flavors.json.flavors
+              | selectattr('name', 'equalto', item)
+              | map(attribute='id')
+              | list
+              | first
+            ) == (rgpu_flavor_records.results[rgpu_flavor_index].stdout | trim)
+        fail_msg: >-
+          The private trusted Heat listener did not return the configured RGPU
+          flavor IDs.
+      loop: "{{ rgpu_flavors }}"
+      loop_control:
+        index_var: rgpu_flavor_index
+      no_log: true
