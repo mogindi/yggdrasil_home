@@ -244,6 +244,15 @@ index 454db95d2..2bbeda66b 100644
 +++ b/ansible/roles/neutron/handlers/main.yml
 @@ -252,0 +253 @@
 +    group_add: "{{ service.group_add | default(omit) }}"
+diff --git a/ansible/roles/service-ks-register/tasks/main.yml b/ansible/roles/service-ks-register/tasks/main.yml
+--- a/ansible/roles/service-ks-register/tasks/main.yml
++++ b/ansible/roles/service-ks-register/tasks/main.yml
+@@ -88,4 +88,5 @@
+       register: service_ks_register_result
+       until: service_ks_register_result is success
+       retries: "{{ service_ks_register_retries }}"
+       delay: "{{ service_ks_register_delay }}"
++      no_log: true
 diff --git a/ansible/roles/neutron/tasks/config-host.yml b/ansible/roles/neutron/tasks/config-host.yml
 index 8ad3f3d5a..01af68d86 100644
 --- a/ansible/roles/neutron/tasks/config-host.yml
