@@ -3,7 +3,8 @@ SHELL:=/bin/bash
 ENV = hetzner-vagrant-dev01
 ARGS = 
 TAGS = 
-YGGDRASIL_ANSIBLE_INVENTORY ?= /etc/ansible/hosts
+# Follow the inventory selected through /etc/ansible/hosts unless overridden.
+YGGDRASIL_ANSIBLE_INVENTORY ?= $(realpath /etc/ansible/hosts)
 # The Make target is intentionally destructive by default. Set this variable
 # to an empty value to invoke the playbook in its read-only mode instead.
 FREE_DISK_SPACE_ARGS ?= -e free_disk_space_apply=true -e free_disk_space_confirm=true
