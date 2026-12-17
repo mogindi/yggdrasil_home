@@ -4,7 +4,9 @@
   gather_facts: false
   any_errors_fatal: true
   vars:
-    kolla_config_dir: "{{ playbook_dir }}/../../workspace/etc/kolla"
+    yggdrasil_home_runtime_root_effective: >-
+      {{ yggdrasil_home_runtime_root | default(playbook_dir ~ '/../..', true) | regex_replace('/+$', '') }}
+    kolla_config_dir: "{{ yggdrasil_home_runtime_root_effective }}/workspace/etc/kolla"
     rgpu_flavors:
       - t1.rgpu
       - t2.rgpu
@@ -12,7 +14,7 @@
       - t4.rgpu
       - t5.rgpu
     fcos_image_name: fedora-coreos-38.20230806.3.0-openstack.x86_64
-    nova_rgpu_secret_file: "{{ playbook_dir }}/../../workspace/etc/kolla/nova-rgpu-heat-secret"
+    nova_rgpu_secret_file: "{{ kolla_config_dir }}/nova-rgpu-heat-secret"
     nova_rgpu_heat_secret: "{{ lookup('password', nova_rgpu_secret_file ~ ' chars=ascii_letters,digits length=64') }}"
     rgpu_reader_username: yggdrasil-rgpu-reader
     rgpu_reader_password: "{{ rgpu_openstack_reader_password }}"
@@ -41,14 +43,14 @@
         openstack user show {{ rgpu_reader_username }} -f value -c id >/dev/null &&
         openstack role show rgpu_heat_reader -f value -c id >/dev/null
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       changed_when: false
 
     - name: Validate the reader password with a project-scoped Keystone token
       ansible.builtin.command:
         argv:
-          - "{{ playbook_dir }}/../../workspace/kolla-venv/bin/openstack"
+          - "{{ yggdrasil_home_runtime_root_effective }}/workspace/kolla-venv/bin/openstack"
           - token
           - issue
           - -f
@@ -56,7 +58,7 @@
           - -c
           - expires
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
       environment:
         OS_AUTH_URL: "{{ internal_keystone_url }}"
         OS_USERNAME: "{{ rgpu_reader_username }}"
@@ -77,7 +79,7 @@
         source workspace/etc/kolla/admin-openrc.sh;
         bash scripts/create_rgpu_flavors.sh
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       register: rgpu_flavors_prepare
       changed_when: '"Creating public flavor" in rgpu_flavors_prepare.stdout'
@@ -88,7 +90,7 @@
         source workspace/etc/kolla/admin-openrc.sh &&
         openstack image show {{ fcos_image_name }} -f json
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       register: fcos_image_record
       changed_when: false
@@ -107,7 +109,7 @@
         source workspace/etc/kolla/admin-openrc.sh &&
         openstack flavor show {{ item }} -f value -c id
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       loop: "{{ rgpu_flavors }}"
       register: rgpu_flavor_records
@@ -254,7 +256,7 @@
         source workspace/etc/kolla/admin-openrc.sh &&
         openstack endpoint list --service compute --interface admin --region {{ openstack_region }} -f value -c ID
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       register: nova_admin_endpoint
       changed_when: false
@@ -265,7 +267,7 @@
         source workspace/etc/kolla/admin-openrc.sh &&
         openstack endpoint create --region {{ openstack_region }} compute admin {{ internal_nova_admin_url }}
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       when: nova_admin_endpoint.stdout | trim == ''
 
@@ -275,7 +277,7 @@
         source workspace/etc/kolla/admin-openrc.sh &&
         openstack endpoint set --url {{ internal_nova_admin_url }} {{ nova_admin_endpoint.stdout_lines | first }}
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       when: nova_admin_endpoint.stdout | trim != ''
       changed_when: false
@@ -283,12 +285,12 @@
     - name: Reconfigure Nova, HAProxy, and Heat to activate the guard
       ansible.builtin.command:
         argv:
-          - "{{ playbook_dir }}/../../scripts/kolla-ansible/kolla-ansible.sh"
+          - "{{ yggdrasil_home_runtime_root_effective }}/scripts/kolla-ansible/kolla-ansible.sh"
           - reconfigure
           - --tags
           - nova,haproxy,heat
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
       when: >-
         (nova_rgpu_force_reconfigure | default(false) | bool) or
         nova_guard_config.changed or heat_guard_config.changed or
@@ -325,7 +327,7 @@
         source workspace/etc/kolla/admin-openrc.sh;
         bash scripts/create_rgpu_flavors.sh
       args:
-        chdir: "{{ playbook_dir }}/../.."
+        chdir: "{{ yggdrasil_home_runtime_root_effective }}"
         executable: /bin/bash
       register: public_flavors
       changed_when: '"Creating public flavor" in public_flavors.stdout'

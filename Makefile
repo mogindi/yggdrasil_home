@@ -129,8 +129,8 @@ openstack-extra-volume-types:
 openstack-rgpu-guard: INVENTORY ?= $(or $(YGGDRASIL_ANSIBLE_INVENTORY),$(realpath /etc/ansible/hosts))
 openstack-rgpu-guard:
 	@test -n "$(INVENTORY)" || (echo "INVENTORY is empty; set INVENTORY or YGGDRASIL_ANSIBLE_INVENTORY" >&2; exit 2)
-	ansible-playbook -i "$(INVENTORY)" ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) $(ARGS)
-	ansible-playbook -i "$(INVENTORY)" ansible/openstack_initialize/nova_rgpu_guard.yml $(VAULT_ARGS) -e nova_rgpu_force_reconfigure=true $(ARGS)
+	ansible-playbook -i "$(INVENTORY)" ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) -e yggdrasil_home_runtime_root="$(YGGDRASIL_HOME_RUNTIME_ROOT)" $(ARGS)
+	ansible-playbook -i "$(INVENTORY)" ansible/openstack_initialize/nova_rgpu_guard.yml $(VAULT_ARGS) -e nova_rgpu_force_reconfigure=true -e yggdrasil_home_runtime_root="$(YGGDRASIL_HOME_RUNTIME_ROOT)" $(ARGS)
 
 openstack-roles: kollaansible-postdeploy openstack-client-install
 	OPENSTACK_KOLLA_WORKSPACE="$(CURDIR)/workspace" \

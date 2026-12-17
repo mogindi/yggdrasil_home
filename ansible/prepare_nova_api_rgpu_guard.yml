@@ -4,7 +4,9 @@
   gather_facts: false
   any_errors_fatal: true
   vars:
-    kolla_config_dir: "{{ playbook_dir }}/../workspace/etc/kolla"
+    yggdrasil_home_runtime_root_effective: >-
+      {{ yggdrasil_home_runtime_root | default(playbook_dir ~ '/..', true) | regex_replace('/+$', '') }}
+    kolla_config_dir: "{{ yggdrasil_home_runtime_root_effective }}/workspace/etc/kolla"
     marketplace_template_base_url: "{{ yggdrasil_marketplace_template_base_url | default('http://' ~ openstack_kolla_internal_vip_address ~ ':8093') | regex_replace('/+$', '') }}/api/v1/templates"
     nova_rgpu_image: "quay.io/openstack.kolla/nova-api:{{ openstack_release }}-ubuntu-{% if (openstack_release|string) == '2025.2' %}noble{% else %}jammy{% endif %}"
   tasks:
