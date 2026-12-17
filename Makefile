@@ -3,8 +3,6 @@ SHELL:=/bin/bash
 ENV = hetzner-vagrant-dev01
 ARGS = 
 TAGS = 
-# Follow the inventory selected through /etc/ansible/hosts unless overridden.
-YGGDRASIL_ANSIBLE_INVENTORY ?= $(realpath /etc/ansible/hosts)
 # The Make target is intentionally destructive by default. Set this variable
 # to an empty value to invoke the playbook in its read-only mode instead.
 FREE_DISK_SPACE_ARGS ?= -e free_disk_space_apply=true -e free_disk_space_confirm=true
@@ -128,7 +126,7 @@ openstack-extra-volume-types:
 		-e finops_repo_root="$(FINOPS_REPO_ROOT)" $(ARGS)
 
 .PHONY: openstack-rgpu-guard
-openstack-rgpu-guard: INVENTORY ?= $(YGGDRASIL_ANSIBLE_INVENTORY)
+openstack-rgpu-guard: INVENTORY ?= $(or $(YGGDRASIL_ANSIBLE_INVENTORY),$(realpath /etc/ansible/hosts))
 openstack-rgpu-guard:
 	@test -n "$(INVENTORY)" || (echo "INVENTORY is empty; set INVENTORY or YGGDRASIL_ANSIBLE_INVENTORY" >&2; exit 2)
 	ansible-playbook -i "$(INVENTORY)" ansible/prepare_nova_api_rgpu_guard.yml $(VAULT_ARGS) $(ARGS)
