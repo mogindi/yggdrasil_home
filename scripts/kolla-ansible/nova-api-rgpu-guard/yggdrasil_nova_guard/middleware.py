@@ -227,7 +227,11 @@ class RgpuGuardMiddleware:
         if not self.enabled or self._is_platform_admin(environ):
             return self.app(environ, start_response)
 
-        path = unquote(environ.get("PATH_INFO", ""))
+        # Paste's URLMap moves the API version prefix into SCRIPT_NAME.
+        path = unquote(
+            f"{environ.get('SCRIPT_NAME', '').rstrip('/')}/"
+            f"{environ.get('PATH_INFO', '').lstrip('/')}"
+        )
         method = environ.get("REQUEST_METHOD", "GET").upper()
         trusted_heat = self._is_trusted_heat(environ)
 
