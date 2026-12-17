@@ -544,6 +544,8 @@ option.
 
 ## LMA alerts and PagerDuty integration
 
+Application custom-metric writing from Signup and FinOps is documented in [CUSTOM_METRICS.md](CUSTOM_METRICS.md).
+
 Deploy full LMA bundle:
 
 ```bash

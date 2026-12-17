@@ -1,0 +1,14 @@
+groups:
+- name: Signup
+  rules:
+  - alert: SignupTrialActivationTimestampWriteFailed
+    expr: |
+      (yggdrasil_signup_trial_activation_failure_timestamp_seconds > 0)
+      and (time() - yggdrasil_signup_trial_activation_failure_timestamp_seconds < 300)
+      and (time() - yggdrasil_signup_trial_activation_failure_timestamp_seconds >= 0)
+    labels:
+      severity: warning
+      service: signup
+    annotations:
+      summary: Signup could not persist extended trial activation timestamps
+      description: An authenticated trial activation did not persist a valid active trial window. Inspect Signup logs for the project ID and activation readback.
