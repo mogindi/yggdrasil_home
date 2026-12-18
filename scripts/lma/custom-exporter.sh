@@ -6,7 +6,12 @@ cd custom_exporter
 
 ./docker_build.sh
 
-docker ps | grep -q custom_exporter || ./docker_run.sh
+image_id="$(docker image inspect --format '{{.Id}}' custom_exporter)"
+container_image_id="$(docker inspect --format '{{.Image}}' custom_exporter 2>/dev/null || true)"
+container_running="$(docker inspect --format '{{.State.Running}}' custom_exporter 2>/dev/null || true)"
+if [[ "$container_image_id" != "$image_id" || "$container_running" != "true" ]]; then
+  ./docker_run.sh
+fi
 
 service=custom-metrics-scripts
 
