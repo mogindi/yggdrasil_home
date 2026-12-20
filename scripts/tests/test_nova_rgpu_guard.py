@@ -7,6 +7,7 @@ import json
 import sys
 import unittest
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -378,6 +379,90 @@ class HeatTemplateCheckTest(unittest.TestCase):
             "type": "OS::Nova::Server"
         }
         self.assertFalse(is_approved_template(with_extra_resource, [approved]))
+
+    def test_create_approval_normalizes_yaml_dates_for_root_and_child_templates(self):
+        root_approved = {
+            "heat_template_version": date(2018, 8, 31),
+            "parameters": {
+                "gpu_tier": {},
+                "model_id": {},
+                "model_name": {},
+                "admin_ssh_public_key_blob": {"default": "platform-public-key"},
+            },
+            "resources": {
+                "server": {
+                    "type": "modules/compute/coreos_server.yaml",
+                    "properties": {
+                        "rgpu_owner_stack_id": {"get_param": "OS::stack_id"}
+                    },
+                },
+                "remote_model_lifecycle_deployment": {
+                    "type": "modules/deployment/software_deployment.yaml",
+                    "properties": {
+                        "actions": ["CREATE"],
+                        "server": {"get_resource": "server"},
+                    },
+                },
+                "podman_create_container": {"type": "OS::Heat::SoftwareConfig"},
+            },
+        }
+        root_template = deepcopy(root_approved)
+        root_template["heat_template_version"] = "2018-08-31"
+        child_approved = {
+            "heat_template_version": date(2018, 8, 31),
+            "resources": {"server": {"type": "OS::Nova::Server"}},
+        }
+        child_template = deepcopy(child_approved)
+        child_template["heat_template_version"] = "2018-08-31"
+
+        reader = HeatReader(
+            auth_url="http://identity/v3",
+            heat_url="http://orchestration/v1",
+            username="reader",
+            password="password",
+        )
+        reader._stack = Mock(
+            side_effect=[
+                (
+                    {
+                        "parameters": {
+                            "admin_ssh_public_key_blob": "platform-public-key"
+                        }
+                    },
+                    "root-url",
+                ),
+                ({}, "child-url"),
+            ]
+        )
+        reader._approved_templates_for = Mock(
+            side_effect=[[root_approved], [child_approved]]
+        )
+        reader._template = Mock(side_effect=[root_template, child_template])
+        reader._resource = Mock(
+            side_effect=[
+                {"physical_resource_id": "child-id"},
+                {"physical_resource_id": ""},
+            ]
+        )
+
+        self.assertTrue(
+            reader.validate_create(
+                project_id="project-a",
+                hints={
+                    "heat_root_stack_id": "root-id",
+                    "heat_stack_id": "child-id",
+                    "heat_resource_name": "server",
+                },
+                server={
+                    "flavorRef": "rgpu-t1-id",
+                    "imageRef": "fcos-id",
+                    "metadata": {"yggdrasil_rgpu_owner_stack_id": "root-id"},
+                },
+                fcos_image_id="fcos-id",
+                fcos_image_name="fcos-image",
+                rgpu_flavor_ids={"rgpu-t1-id"},
+            )
+        )
 
     def test_remote_model_stack_must_keep_the_platform_ssh_key(self):
         approved = {
