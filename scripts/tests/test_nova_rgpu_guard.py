@@ -225,7 +225,7 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
         self.assertIn("forbidden", body)
         self.downstream.assert_not_called()
 
-    def test_tenant_cannot_read_a_managed_vm(self):
+    def test_tenant_can_read_a_managed_vm(self):
         self.downstream.return_value = self.json_response(
             {
                 "server": {
@@ -238,10 +238,11 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
         status, body, _ = wsgi_request(
             self.middleware, "/v2.1/servers/server-id"
         )
-        self.assertEqual(status, "404 Not Found")
-        self.assertIn("itemNotFound", body)
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body["server"]["id"], "server-id")
+        self.downstream.assert_called_once()
 
-    def test_tenant_list_hides_vm_tagged_with_owner_stack_metadata(self):
+    def test_tenant_server_detail_includes_vm_tagged_with_owner_stack_metadata(self):
         self.downstream.return_value = self.json_response(
             {
                 "servers": [
@@ -254,9 +255,11 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
             self.middleware, "/v2.1/servers/detail"
         )
         self.assertEqual(status, "200 OK")
-        self.assertEqual([item["id"] for item in body["servers"]], ["normal"])
+        self.assertEqual(
+            [item["id"] for item in body["servers"]], ["normal", "managed"]
+        )
 
-    def test_server_summary_hides_remote_model_vm_by_name(self):
+    def test_server_summary_includes_remote_model_vm_by_name(self):
         self.downstream.return_value = self.json_response(
             {
                 "servers": [
@@ -267,7 +270,52 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
         )
         status, body, _ = wsgi_request(self.middleware, "/v2.1/servers")
         self.assertEqual(status, "200 OK")
-        self.assertEqual([item["id"] for item in body["servers"]], ["normal"])
+        self.assertEqual(
+            [item["id"] for item in body["servers"]], ["normal", "managed"]
+        )
+
+    def test_trusted_heat_can_read_a_managed_vm_during_stack_polling(self):
+        self.downstream.return_value = self.json_response(
+            {
+                "server": {
+                    "id": "server-id",
+                    "flavor": {"id": "rgpu-t1-id"},
+                    "metadata": {"yggdrasil_rgpu_owner_stack_id": "stack-id"},
+                }
+            }
+        )
+        status, body, _ = wsgi_request(
+            self.middleware,
+            "/v2.1/servers/server-id",
+            trusted=True,
+        )
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body["server"]["id"], "server-id")
+        self.downstream.assert_called_once()
+
+    def test_server_get_subresource_is_forwarded_without_a_guard_lookup(self):
+        self.downstream.return_value = self.json_response(
+            {"volumeAttachments": []}
+        )
+        status, body, _ = wsgi_request(
+            self.middleware,
+            "/v2.1/servers/server-id/os-volume_attachments",
+        )
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body, {"volumeAttachments": []})
+        self.downstream.assert_called_once()
+
+    def test_trusted_heat_can_list_rgpu_flavors(self):
+        self.downstream.return_value = self.json_response(
+            {"flavors": [{"id": "rgpu-t1-id", "name": "t1.rgpu"}]}
+        )
+        status, body, _ = wsgi_request(
+            self.middleware,
+            "/v2.1/flavors/detail",
+            trusted=True,
+        )
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body["flavors"][0]["id"], "rgpu-t1-id")
 
     def test_tenant_cannot_manage_a_managed_vm(self):
         self.downstream.return_value = self.json_response(
