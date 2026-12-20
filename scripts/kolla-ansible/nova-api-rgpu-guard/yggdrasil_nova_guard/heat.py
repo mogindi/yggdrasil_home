@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -59,7 +60,25 @@ def is_approved_template(template: Any, approved_templates: list[dict[str, Any]]
     """Require the full template to match a marketplace snapshot."""
     if not isinstance(template, dict):
         return False
-    return any(template == approved for approved in approved_templates)
+    normalized_template = _normalize_heat_template_values(template)
+    return any(
+        normalized_template == _normalize_heat_template_values(approved)
+        for approved in approved_templates
+    )
+
+
+def _normalize_heat_template_values(value: Any) -> Any:
+    """Match YAML date scalars to Heat's ISO string representation."""
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {
+            _normalize_heat_template_values(key): _normalize_heat_template_values(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_normalize_heat_template_values(item) for item in value]
+    return value
 
 
 def has_approved_admin_key(
