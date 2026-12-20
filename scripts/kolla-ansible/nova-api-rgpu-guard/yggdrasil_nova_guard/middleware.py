@@ -306,44 +306,11 @@ class RgpuGuardMiddleware:
                         _json_error("404 Not Found", "Flavor not found"),
                     )
 
+        # Leave server GETs on Nova's normal policy path so Heat can poll an
+        # approved RGPU server and project users can list/show their servers.
         server_match = SERVER_PATH.search(path)
         if server_match:
             server_id = unquote(server_match.group(1) or "")
-            if (server_id == "detail" or not server_id) and method == "GET":
-                result = self._call_inner(environ)
-                try:
-                    payload = json.loads(result[2])
-                except (ValueError, UnicodeDecodeError):
-                    payload = None
-                if isinstance(payload, dict) and isinstance(payload.get("servers"), list):
-                    payload["servers"] = [
-                        server
-                        for server in payload["servers"]
-                        if not self._is_managed_server(server)
-                    ]
-                    result = (result[0], result[1], json.dumps(payload).encode())
-                return self._send(start_response, result)
-
-            if server_id and method == "GET":
-                server_path_end = server_match.end() if server_match else len(path)
-                if path[server_path_end:].strip("/"):
-                    server = self._lookup_server(environ, server_id)
-                    if server and self._is_managed_server(server):
-                        return self._send(
-                            start_response,
-                            _json_error("404 Not Found", "Server not found"),
-                        )
-                    return self.app(environ, start_response)
-                result = self._call_inner(environ)
-                try:
-                    payload = json.loads(result[2])
-                    server = payload.get("server") if isinstance(payload, dict) else None
-                except (ValueError, UnicodeDecodeError):
-                    server = None
-                if isinstance(server, dict) and self._is_managed_server(server):
-                    result = _json_error("404 Not Found", "Server not found")
-                return self._send(start_response, result)
-
             if server_id and method != "GET" and not trusted_heat:
                 server = self._lookup_server(environ, server_id)
                 if server and self._is_managed_server(server):
