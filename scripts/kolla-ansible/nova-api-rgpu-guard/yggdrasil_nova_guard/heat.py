@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from pathlib import Path
@@ -10,6 +11,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
 from urllib.request import Request, urlopen
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class HeatAuthorizationError(Exception):
@@ -89,6 +93,7 @@ class HeatReader:
         project_domain: str = "Default",
         timeout: float = 5.0,
         approved_template_directory: str = "/etc/nova/yggdrasil-approved-templates",
+        verbose: bool = False,
     ) -> None:
         self.auth_url = auth_url.rstrip("/")
         self.heat_url = heat_url.rstrip("/")
@@ -98,10 +103,20 @@ class HeatReader:
         self.project_domain = project_domain
         self.timeout = timeout
         self.approved_template_directory = Path(approved_template_directory)
+        self.verbose = verbose
         self._tokens: dict[str, tuple[str, float]] = {}
         self._lock = threading.Lock()
         self._approved_templates: dict[str, list[dict[str, Any]]] = {}
         self._approved_templates_lock = threading.Lock()
+
+    def _deny(self, operation: str, *reasons: str) -> bool:
+        if self.verbose:
+            LOGGER.info(
+                "RGPU guard denied operation=%s reason=%s",
+                operation,
+                ",".join(reasons),
+            )
+        return False
 
     def _approved_templates_for(self, prefix: str) -> list[dict[str, Any]]:
         with self._approved_templates_lock:
@@ -260,63 +275,91 @@ class HeatReader:
         flavor = server.get("flavorRef", server.get("flavor_ref", ""))
         image = server.get("imageRef", server.get("image_ref", ""))
         metadata = server.get("metadata") or {}
-        if (
-            not root_id
-            or not child_id
-            or resource_name != "server"
-            or str(image) not in {fcos_image_id, fcos_image_name}
-            or str(flavor) not in rgpu_flavor_ids
-            or str(metadata.get("yggdrasil_rgpu_owner_stack_id", "")) != root_id
-        ):
-            return False
+        request_failures = []
+        if not project_id:
+            request_failures.append("missing_project_id")
+        if not root_id:
+            request_failures.append("missing_root_stack_id")
+        if not child_id:
+            request_failures.append("missing_child_stack_id")
+        if resource_name != "server":
+            request_failures.append("unexpected_heat_resource_name")
+        if str(image) not in {fcos_image_id, fcos_image_name}:
+            request_failures.append("unapproved_image")
+        if str(flavor) not in rgpu_flavor_ids:
+            request_failures.append("unapproved_flavor")
+        owner_stack_id = (
+            metadata.get("yggdrasil_rgpu_owner_stack_id", "")
+            if isinstance(metadata, dict)
+            else ""
+        )
+        if str(owner_stack_id) != root_id:
+            request_failures.append("owner_stack_mismatch")
+        if request_failures:
+            return self._deny("create", *request_failures)
 
         root, root_url = self._stack(project_id, root_id)
         approved_model_templates = self._approved_templates_for("remote_model_")
         root_template = self._template(project_id, root_url)
-        if (
-            not is_remote_model_template(root_template)
-            or not is_approved_template(root_template, approved_model_templates)
-            or not has_approved_admin_key(root, approved_model_templates)
-        ):
-            return False
+        root_failures = []
+        if not is_remote_model_template(root_template):
+            root_failures.append("root_template_shape_invalid")
+        if not is_approved_template(root_template, approved_model_templates):
+            root_failures.append("root_template_not_approved")
+        if not has_approved_admin_key(root, approved_model_templates):
+            root_failures.append("root_admin_key_not_approved")
+        if root_failures:
+            return self._deny("create", *root_failures)
         root_server = self._resource(project_id, root_url, "server")
         if str(root_server.get("physical_resource_id", "")) != child_id:
-            return False
+            return self._deny("create", "root_server_child_stack_mismatch")
 
         _child, child_url = self._stack(project_id, child_id)
         child_template = self._template(project_id, child_url)
         approved_coreos_templates = self._approved_templates_for("coreos_server_")
         if not is_approved_template(child_template, approved_coreos_templates):
-            return False
+            return self._deny("create", "child_template_not_approved")
         nova_server = (child_template.get("resources") or {}).get("server") or {}
         if str(nova_server.get("type", "")) != "OS::Nova::Server":
-            return False
+            return self._deny("create", "child_server_not_nova_server")
         nova_resource = self._resource(project_id, child_url, "server")
-        return str(nova_resource.get("physical_resource_id", "")) in ("", "None")
+        if str(nova_resource.get("physical_resource_id", "")) not in ("", "None"):
+            return self._deny("create", "child_server_already_has_physical_id")
+        return True
 
     def validate_existing(self, project_id: str, root_id: str, server_id: str) -> bool:
         if not root_id or not server_id:
-            return False
+            failures = []
+            if not root_id:
+                failures.append("missing_root_stack_id")
+            if not server_id:
+                failures.append("missing_server_id")
+            return self._deny("existing", *failures)
         root, root_url = self._stack(project_id, root_id)
         approved_model_templates = self._approved_templates_for("remote_model_")
         root_template = self._template(project_id, root_url)
-        if (
-            not is_remote_model_template(root_template)
-            or not is_approved_template(root_template, approved_model_templates)
-            or not has_approved_admin_key(root, approved_model_templates)
-        ):
-            return False
+        root_failures = []
+        if not is_remote_model_template(root_template):
+            root_failures.append("root_template_shape_invalid")
+        if not is_approved_template(root_template, approved_model_templates):
+            root_failures.append("root_template_not_approved")
+        if not has_approved_admin_key(root, approved_model_templates):
+            root_failures.append("root_admin_key_not_approved")
+        if root_failures:
+            return self._deny("existing", *root_failures)
         root_server = self._resource(project_id, root_url, "server")
         child_id = str(root_server.get("physical_resource_id", ""))
         if not child_id:
-            return False
+            return self._deny("existing", "root_server_missing_child_stack_id")
         _child, child_url = self._stack(project_id, child_id)
         child_template = self._template(project_id, child_url)
         approved_coreos_templates = self._approved_templates_for("coreos_server_")
         if not is_approved_template(child_template, approved_coreos_templates):
-            return False
+            return self._deny("existing", "child_template_not_approved")
         nova_server = (child_template.get("resources") or {}).get("server") or {}
         if str(nova_server.get("type", "")) != "OS::Nova::Server":
-            return False
+            return self._deny("existing", "child_server_not_nova_server")
         nova_resource = self._resource(project_id, child_url, "server")
-        return str(nova_resource.get("physical_resource_id", "")) == server_id
+        if str(nova_resource.get("physical_resource_id", "")) != server_id:
+            return self._deny("existing", "server_id_mismatch")
+        return True

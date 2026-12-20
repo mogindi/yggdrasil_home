@@ -16,6 +16,7 @@ GUARD_ROOT = Path(__file__).resolve().parents[1] / "kolla-ansible" / "nova-api-r
 sys.path.insert(0, str(GUARD_ROOT))
 
 from yggdrasil_nova_guard.heat import (  # noqa: E402
+    HeatReader,
     has_approved_admin_key,
     is_approved_template,
     is_remote_model_template,
@@ -150,6 +151,36 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
         self.assertIn("forbidden", body)
         self.downstream.assert_not_called()
 
+    def test_verbose_logs_untrusted_create_without_logging_the_secret(self):
+        middleware = RgpuGuardMiddleware(
+            self.app,
+            {**CONFIG, "verbose": "true"},
+        )
+        with self.assertLogs("yggdrasil_nova_guard.middleware", level="INFO") as logs:
+            status, _, _ = wsgi_request(
+                middleware,
+                "/v2.1/servers",
+                method="POST",
+                body={"server": {"flavorRef": "rgpu-t1-id"}},
+            )
+
+        self.assertEqual(status, "403 Forbidden")
+        output = "\n".join(logs.output)
+        self.assertIn("reason=untrusted_heat_header", output)
+        self.assertNotIn("test-secret", output)
+
+    def test_verbose_off_suppresses_create_denial_logs(self):
+        middleware = RgpuGuardMiddleware(self.app, CONFIG)
+        with self.assertNoLogs("yggdrasil_nova_guard.middleware", level="INFO"):
+            status, _, _ = wsgi_request(
+                middleware,
+                "/v2.1/servers",
+                method="POST",
+                body={"server": {"flavorRef": "rgpu-t1-id"}},
+            )
+
+        self.assertEqual(status, "403 Forbidden")
+
     def test_heat_create_is_allowed_only_after_stack_validation(self):
         self.downstream.return_value = self.json_response(
             {"server": {"id": "server-id"}}, status="202 Accepted"
@@ -271,6 +302,40 @@ class NovaGuardMiddlewareTest(unittest.TestCase):
 
 
 class HeatTemplateCheckTest(unittest.TestCase):
+    def test_verbose_logs_heat_template_rejection_reason(self):
+        reader = HeatReader(
+            auth_url="http://identity/v3",
+            heat_url="http://orchestration/v1",
+            username="reader",
+            password="password",
+            verbose=True,
+        )
+        reader._stack = Mock(return_value=({"parameters": {}}, "root-url"))
+        reader._approved_templates_for = Mock(return_value=[{"parameters": {}}])
+        reader._template = Mock(return_value={"parameters": {}, "resources": {}})
+        with self.assertLogs("yggdrasil_nova_guard.heat", level="INFO") as logs:
+            allowed = reader.validate_create(
+                project_id="project-a",
+                hints={
+                    "heat_root_stack_id": "root-id",
+                    "heat_stack_id": "child-id",
+                    "heat_resource_name": "server",
+                },
+                server={
+                    "flavorRef": "rgpu-t1-id",
+                    "imageRef": "fcos-id",
+                    "metadata": {"yggdrasil_rgpu_owner_stack_id": "root-id"},
+                },
+                fcos_image_id="fcos-id",
+                fcos_image_name="fcos-image",
+                rgpu_flavor_ids={"rgpu-t1-id"},
+            )
+
+        self.assertFalse(allowed)
+        output = "\n".join(logs.output)
+        self.assertIn("reason=root_template_shape_invalid", output)
+        self.assertIn("root_admin_key_not_approved", output)
+
     def test_recognizes_only_the_expected_remote_model_template_shape(self):
         template = {
             "parameters": {"gpu_tier": {}, "model_id": {}, "model_name": {}},

@@ -629,7 +629,10 @@ Below is a complete catalog of Make targets in this repo.
   `yggdrasil-rgpu-reader` Heat read role, marketplace, and public Fedora CoreOS
   image. This target uses the
   `../yggdrasil_inventory/aio/ansible_inventory` inventory and the normal
-  `~/.ansible_vault` password file.
+  `~/.ansible_vault` password file. Optional non-secret guard denial reasons
+  can be enabled for troubleshooting with
+  `make openstack-rgpu-guard ARGS='-e nova_rgpu_guard_verbose=true'`. Verbose
+  logging is off by default.
 - `openstack-client-install` — installs OpenStack client tooling.
 - `free-disk-space` — runs the guarded, multi-node disk cleanup playbook;
   node-local work is serialized and OpenSearch cleanup runs once per cluster.

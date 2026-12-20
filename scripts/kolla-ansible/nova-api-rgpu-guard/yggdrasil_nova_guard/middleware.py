@@ -7,11 +7,15 @@ import configparser
 import hmac
 import io
 import json
+import logging
 import re
 from typing import Any, Callable
 from urllib.parse import unquote
 
 from .heat import HeatAuthorizationError, HeatAuthorizationUnavailable, HeatReader
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 # Nova's v2.1 API uses unscoped resource URLs. Keep the optional project
@@ -52,6 +56,11 @@ class RgpuGuardMiddleware:
     def __init__(self, app: Callable[..., Any], config: dict[str, str]):
         self.app = app
         self.enabled = config.get("enabled", "false").lower() in {"true", "yes", "1"}
+        self.verbose = config.get("verbose", "false").strip().lower() in {
+            "true",
+            "yes",
+            "1",
+        }
         self.flavor_ids = _csv(config.get("rgpu_flavor_ids", ""))
         self.flavor_names = {name.lower() for name in _csv(config.get("rgpu_flavor_names", ""))}
         self.fcos_image_id = config.get("fcos_image_id", "").strip()
@@ -82,13 +91,27 @@ class RgpuGuardMiddleware:
                 user_domain=config.get("reader_user_domain", "Default").strip(),
                 project_domain=config.get("reader_project_domain", "Default").strip(),
                 timeout=float(config.get("heat_timeout", "5")),
-            approved_template_directory=config.get(
-                "approved_template_directory",
-                "/etc/nova/yggdrasil-approved-templates",
-            ).strip(),
+                verbose=self.verbose,
+                approved_template_directory=config.get(
+                    "approved_template_directory",
+                    "/etc/nova/yggdrasil-approved-templates",
+                ).strip(),
             )
             if not (self.flavor_ids and self.flavor_names and self.fcos_image_id and self.trusted_secret):
                 raise RuntimeError("Incomplete RGPU guard configuration")
+
+    def _log_denial(self, operation: str, reason: str, detail: str = "") -> None:
+        if not self.verbose:
+            return
+        if detail:
+            LOGGER.info(
+                "RGPU guard denied operation=%s reason=%s detail=%s",
+                operation,
+                reason,
+                detail,
+            )
+        else:
+            LOGGER.info("RGPU guard denied operation=%s reason=%s", operation, reason)
 
     @staticmethod
     def _context(environ: dict[str, Any]) -> Any:
@@ -185,10 +208,18 @@ class RgpuGuardMiddleware:
 
     def _validate_create(self, environ: dict[str, Any], payload: dict[str, Any]) -> bool:
         if not self._is_trusted_heat(environ):
+            self._log_denial("create", "untrusted_heat_header")
             return False
-        server = payload.get("server") or {}
+        server = payload.get("server")
         hints = payload.get("os:scheduler_hints") or payload.get("scheduler_hints") or {}
-        if not isinstance(server, dict) or not isinstance(hints, dict) or self.heat is None:
+        if not isinstance(server, dict):
+            self._log_denial("create", "invalid_server_payload")
+            return False
+        if not isinstance(hints, dict):
+            self._log_denial("create", "invalid_scheduler_hints")
+            return False
+        if self.heat is None:
+            self._log_denial("create", "heat_reader_unavailable")
             return False
         try:
             return self.heat.validate_create(
@@ -199,16 +230,28 @@ class RgpuGuardMiddleware:
                 fcos_image_name=self.fcos_image_name,
                 rgpu_flavor_ids=self.flavor_ids | self.flavor_names,
             )
-        except HeatAuthorizationUnavailable:
+        except HeatAuthorizationUnavailable as error:
+            self._log_denial(
+                "create", "heat_lookup_unavailable", str(error)
+            )
             raise
-        except HeatAuthorizationError:
+        except HeatAuthorizationError as error:
+            self._log_denial("create", "heat_authorization_error", str(error))
             return False
 
     def _validate_existing(self, environ: dict[str, Any], server_id: str) -> bool:
-        if not self._is_trusted_heat(environ) or self.heat is None:
+        if not self._is_trusted_heat(environ):
+            self._log_denial("existing", "untrusted_heat_header")
+            return False
+        if self.heat is None:
+            self._log_denial("existing", "heat_reader_unavailable")
             return False
         server = self._lookup_server(environ, server_id)
-        if not server or not self._is_managed_server(server):
+        if not server:
+            self._log_denial("existing", "server_lookup_failed")
+            return False
+        if not self._is_managed_server(server):
+            self._log_denial("existing", "server_not_guarded")
             return False
         metadata = server.get("metadata") or {}
         owner_id = str(metadata.get(self.owner_metadata_key, ""))
@@ -218,9 +261,13 @@ class RgpuGuardMiddleware:
                 root_id=owner_id,
                 server_id=server_id,
             )
-        except HeatAuthorizationUnavailable:
+        except HeatAuthorizationUnavailable as error:
+            self._log_denial(
+                "existing", "heat_lookup_unavailable", str(error)
+            )
             raise
-        except HeatAuthorizationError:
+        except HeatAuthorizationError as error:
+            self._log_denial("existing", "heat_authorization_error", str(error))
             return False
 
     def __call__(self, environ: dict[str, Any], start_response: Callable[..., Any]):
@@ -333,7 +380,11 @@ class RgpuGuardMiddleware:
             guarded = current_managed or self._is_rgpu_flavor(target_flavor)
             if guarded:
                 try:
-                    allowed = trusted_heat and self._validate_existing(environ, server_id)
+                    if not trusted_heat:
+                        self._log_denial("existing", "untrusted_heat_header")
+                        allowed = False
+                    else:
+                        allowed = self._validate_existing(environ, server_id)
                 except HeatAuthorizationUnavailable:
                     return self._send(
                         start_response,

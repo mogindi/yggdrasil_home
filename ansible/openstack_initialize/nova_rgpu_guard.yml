@@ -239,6 +239,7 @@
         block: |
           [yggdrasil_rgpu_guard]
           enabled = true
+          verbose = {{ (nova_rgpu_guard_verbose | default(false)) | bool | ternary('true', 'false') }}
           rgpu_flavor_ids = {{ rgpu_flavor_records.results | map(attribute='stdout') | map('trim') | join(',') }}
           rgpu_flavor_names = {{ rgpu_flavors | join(',') }}
           fcos_image_id = {{ (fcos_image_record.stdout | from_json).id }}
