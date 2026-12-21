@@ -1,165 +1,235 @@
+# NBD devices and their locks belong to the host running the build. Containers
+# on that host must share the lock directory if they also build images.
+attach_image_nbd() {
+  local image_path="$1" devices name size current device lock_dir
+  lock_dir="${YGGDRASIL_NBD_LOCK_DIR:-/run/yggdrasil-image-nbd}"
+  mkdir -p -m 0700 -- "$lock_dir" || return 1
 
+  devices=$(lsblk -dn -o NAME,SIZE) || return 1
+  if ! awk '$1 ~ /^nbd[0-9]+$/ {found=1} END {exit !found}' <<< "$devices"; then
+    modprobe nbd max_part=8 || return 1
+    devices=$(lsblk -dn -o NAME,SIZE) || return 1
+  fi
 
-modprobe nbd max_part=8
+  while read -r name size; do
+    [[ $name =~ ^nbd[0-9]+$ && $size == 0B ]] || continue
+    device="/dev/$name"
+    exec {nbd_lock_fd}>> "$lock_dir/$name.lock" || return 1
+    if ! flock -n "$nbd_lock_fd"; then
+      exec {nbd_lock_fd}>&-
+      nbd_lock_fd=""
+      continue
+    fi
 
-run_linux_cmd_in_qcow2_image () {
+    # Recheck after taking the lock. Other tools may also use NBD devices.
+    current=$(lsblk -dn -o NAME,SIZE "$device") || current=""
+    if [[ ! $current =~ ^[[:space:]]*$name[[:space:]]+0B[[:space:]]*$ ]] ||
+       [[ -e "/sys/class/block/$name/pid" ]]; then
+      exec {nbd_lock_fd}>&-
+      nbd_lock_fd=""
+      continue
+    fi
 
-	image_path=$1
-	cmd=$2
-	mnt_args=$3
+    # Defer signals until ownership has been recorded. Never disconnect a
+    # device when qemu-nbd reports that its attachment failed.
+    defer_image_signals
+    if qemu-nbd --connect="$device" "$image_path" {nbd_lock_fd}>&-; then
+      nbd_device="$device"
+      nbd_attached=1
+    fi
+    resume_image_signals
+    if (( nbd_attached )); then
+      return 0
+    fi
+    exec {nbd_lock_fd}>&-
+    nbd_lock_fd=""
+  done <<< "$devices"
 
-	mount_dir=/mnt/mod-image-$RANDOM
-    nbd_dev_num=$(lsblk -d | grep nbd[0-9] | grep ' 0B ' | wc -l)
-	nbd_dev="/dev/$(lsblk -d | grep nbd[0-9] | grep ' 0B ' | awk '{print $1}' | sed "$(( $RANDOM % $nbd_dev_num ))q;d")"
-	# seems set -e ignored inside the sub-shell (not sure why), adding "|| exit 1 " in each line instead
-	if ! [[ -z $cmd ]]; then
-		(
-			set -x
-			mkdir -p $mount_dir
-			qemu-nbd --connect=$nbd_dev $image_path
-			sleep 1
-			lsblk -d ${nbd_dev}p* -o NAME,SIZE | sort -k 2 -h | tail -n 1 | awk '{print $1}' | xargs -I% mount $mnt_args /dev/% $mount_dir  || exit 1 
-			sleep 1
-			chroot $mount_dir /bin/bash -c "mv /etc/resolv.conf /etc/resolv.conf.bk && echo nameserver 8.8.8.8 | tee /etc/resolv.conf" || exit 1
-			echo ==== RUNNING CMD ====
-			chroot $mount_dir /bin/bash -c "set -x; $cmd" || exit 1
-			echo ==== END CMD ====
-			chroot $mount_dir /bin/bash -c "mv /etc/resolv.conf.bk /etc/resolv.conf" || exit 1
-
-			umount $mount_dir
-			qemu-nbd --disconnect $nbd_dev
-			sleep 2
-			rm -rf $mount_dir
-		) || \
-		(
-			set -x
-			umount $mount_dir
-			qemu-nbd --disconnect $nbd_dev
-			sleep 2
-			rm -rf $mount_dir
-			exit 1
-		)
-	fi
-
+  echo "No free NBD device could be attached to $image_path" >&2
+  return 1
 }
 
-copy_files_to_qcow2_image () {
-	image_path=$1
-	source_dir=$2
-	target_dir=$3
-	mnt_args=$4
-
-	if ! [[ -d $source_dir ]]; then
-		echo "Injection source directory does not exist: $source_dir" >&2
-		return 1
-	fi
-
-	mount_dir=$(mktemp -d /mnt/mod-image-XXXXXX)
-	nbd_dev=$(lsblk -d -o NAME,SIZE | awk '$2 == "0B" {print "/dev/" $1; exit}')
-	if [[ -z $nbd_dev ]]; then
-		echo "No free NBD device is available for image injection" >&2
-		rmdir "$mount_dir"
-		return 1
-	fi
-
-	cleanup_image_mount() {
-		umount "$mount_dir" >/dev/null 2>&1 || true
-		qemu-nbd --disconnect "$nbd_dev" >/dev/null 2>&1 || true
-		rm -rf "$mount_dir" || true
-	}
-
-	if ! qemu-nbd --connect="$nbd_dev" "$image_path"; then
-		cleanup_image_mount
-		return 1
-	fi
-	sleep 1
-
-	partition=$(lsblk -ln -o PATH,TYPE "$nbd_dev" | awk '$2 == "part" {print $1; exit}')
-	partition=${partition:-$nbd_dev}
-	if ! mount $mnt_args "$partition" "$mount_dir"; then
-		cleanup_image_mount
-		return 1
-	fi
-
-	if ! mkdir -p "$mount_dir/$target_dir"; then
-		cleanup_image_mount
-		return 1
-	fi
-	if ! cp -a "$source_dir"/. "$mount_dir/$target_dir"/; then
-		cleanup_image_mount
-		return 1
-	fi
-	find "$mount_dir/$target_dir" -type f -name '*.pyc' -delete
-	find "$mount_dir/$target_dir" -depth -type d -name __pycache__ -delete
-
-	sync
-	cleanup_image_mount
+defer_image_signals() {
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
+  trap 'pending_signal=129' HUP
 }
 
-create_openstack_linux_image() {
-	image_url=$1
-	image_name=$2
-	cmd=$3
-	extra_args=$4
-	xz_decompress=$5
-	mount_args=$6
-	injection_source_dir=$7
-	injection_target_dir=$8
-	force_rebuild=$9
-
-
-	image_format=qcow2
-	existing_image_id=""
-	if openstack image show "$image_name" >/dev/null 2>&1; then
-		existing_image_id=$(openstack image show "$image_name" -f value -c id)
-	fi
-
-	if [[ -z "$existing_image_id" || -n "$force_rebuild" ]]; then
-		echo ================= $image_name =================
-		
-		rm -f $image_name*
-		if [[ -z $xz_decompress ]]; then
-			wget -q $image_url -O $image_name.$image_format
-
-		else
-			wget -q $image_url -O $image_name.$image_format.xz
-			xz -d $image_name.$image_format.xz
-		fi
-		run_linux_cmd_in_qcow2_image  $image_name.$image_format "$cmd" "$mount_args"
-		if [[ -n $injection_source_dir ]]; then
-			copy_files_to_qcow2_image "$image_name.$image_format" \
-				"$injection_source_dir" "$injection_target_dir" "$mount_args"
-			fi
-		qemu-img convert $image_name.$image_format $image_name.raw
-		if [[ -n "$existing_image_id" ]]; then
-			# Glance does not allow replacing the data of an active image in
-			# place.  Upload a complete replacement first, then remove the old
-			# image so consumers never observe a missing image.
-			new_image_id=$(openstack image create "$image_name" \
-				--file "$image_name.raw" \
-				--progress \
-				$extra_args \
-				-f value -c id)
-			if [[ -z "$new_image_id" ]]; then
-				rm -f $image_name*
-				return 1
-			fi
-			if ! openstack image delete "$existing_image_id"; then
-				echo "Unable to replace existing image $existing_image_id; deleting replacement $new_image_id" >&2
-				openstack image delete "$new_image_id" || true
-				rm -f $image_name*
-				return 1
-			fi
-		else
-			openstack image create $image_name --file $image_name.raw $extra_args
-		fi
-		rm -f $image_name*
-	fi 2>&1  # | tail -n 99999  # adding this to output all at once
+resume_image_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  if (( pending_signal )); then
+    exit "$pending_signal"
+  fi
 }
 
-
-image_cleanup() {
-  pkill -f qemu-nbd || true
-  rm -rf *.qcow2*
-  rm -rf /mnt/mod-image-*
+cleanup_image_mount() {
+  local result=$? failed=0
+  trap - EXIT
+  trap '' INT TERM HUP
+  if (( image_mounted )); then
+    if umount -- "$mount_dir"; then
+      image_mounted=0
+    else
+      echo "Unable to unmount $mount_dir. Leaving $nbd_device attached." >&2
+      failed=1
+    fi
+  fi
+  if (( nbd_attached && ! image_mounted )); then
+    if qemu-nbd --disconnect "$nbd_device" {nbd_lock_fd}>&-; then
+      nbd_attached=0
+    else
+      echo "Unable to disconnect $nbd_device" >&2
+      failed=1
+    fi
+  fi
+  if [[ -n $mount_dir ]] && (( ! image_mounted )); then
+    rmdir -- "$mount_dir" || failed=1
+  fi
+  if [[ -n $nbd_lock_fd ]]; then
+    exec {nbd_lock_fd}>&-
+  fi
+  # A cleanup failure requires manual recovery. Keep the build artifacts.
+  if (( failed )); then
+    exit 125
+  fi
+  exit "$result"
 }
+
+with_image_mount() (
+  local image_path="$1" mount_args="$2" callback="$3"
+  local nbd_device="" nbd_lock_fd="" nbd_attached=0 image_mounted=0
+  local mount_dir="" pending_signal=0 devices partition
+  local -a mount_options=()
+  shift 3
+  trap cleanup_image_mount EXIT
+  resume_image_signals
+  attach_image_nbd "$image_path" || return 1
+  mount_dir=$(mktemp -d "${YGGDRASIL_IMAGE_MOUNT_ROOT:-/mnt}/yggdrasil-image-XXXXXX") || return 1
+
+  # Allow the kernel to publish partition devices after connecting.
+  sleep 1
+  devices=$(lsblk -bnr -o PATH,TYPE,SIZE "$nbd_device") || return 1
+  partition=$(awk '$2 == "part" && $3 > size {path=$1; size=$3} END {print path}' <<< "$devices")
+  partition=${partition:-$nbd_device}
+  read -r -a mount_options <<< "$mount_args"
+  defer_image_signals
+  if mount "${mount_options[@]}" -- "$partition" "$mount_dir" {nbd_lock_fd}>&-; then
+    image_mounted=1
+  fi
+  resume_image_signals
+  (( image_mounted )) || return 1
+  (
+    # Processes started inside the image must not keep the host lock open.
+    exec {nbd_lock_fd}>&-
+    "$callback" "$mount_dir" "$@"
+  )
+)
+
+run_image_command() {
+  local mount_dir="$1" cmd="$2"
+  chroot "$mount_dir" /bin/bash -c '
+    set -e
+    resolver_dir=$(mktemp -d /etc/.yggdrasil-resolver.XXXXXX)
+    restore_resolver() {
+      local result=$?
+      trap - EXIT
+      if [[ -e $resolver_dir/resolv.conf || -L $resolver_dir/resolv.conf ]]; then
+        mv -fT -- "$resolver_dir/resolv.conf" /etc/resolv.conf || exit 125
+      fi
+      rmdir -- "$resolver_dir" || exit 125
+      exit "$result"
+    }
+    trap restore_resolver EXIT
+    trap "exit 130" INT
+    trap "exit 143" TERM
+    trap "exit 129" HUP
+    mv -T -- /etc/resolv.conf "$resolver_dir/resolv.conf"
+    printf "nameserver 8.8.8.8\n" > /etc/resolv.conf
+    /bin/bash -x -c "$1"
+  ' -- "$cmd"
+}
+
+run_linux_cmd_in_qcow2_image() {
+  local image_path="$1" cmd="$2" mount_args="${3:-}"
+  [[ -n $cmd ]] || return 0
+  with_image_mount "$image_path" "$mount_args" run_image_command "$cmd"
+}
+
+copy_image_files() {
+  local mount_dir="$1" source_dir="$2" target_dir="$3"
+  mkdir -p -- "$mount_dir/$target_dir" || return 1
+  cp -a -- "$source_dir"/. "$mount_dir/$target_dir"/ || return 1
+  find "$mount_dir/$target_dir" -type f -name '*.pyc' -delete || return 1
+  find "$mount_dir/$target_dir" -depth -type d -name __pycache__ -delete || return 1
+  sync -f "$mount_dir"
+}
+
+copy_files_to_qcow2_image() {
+  local image_path="$1" source_dir="$2" target_dir="$3" mount_args="${4:-}"
+  if [[ ! -d $source_dir ]]; then
+    echo "Injection source directory does not exist: $source_dir" >&2
+    return 1
+  fi
+  with_image_mount "$image_path" "$mount_args" copy_image_files "$source_dir" "$target_dir"
+}
+
+create_openstack_linux_image() (
+  local image_url="$1" image_name="$2" cmd="${3:-}" extra_args="${4:-}"
+  local xz_decompress="${5:-}" mount_args="${6:-}" injection_source_dir="${7:-}"
+  local injection_target_dir="${8:-}" force_rebuild="${9:-}"
+  local existing_image_id="" new_image_id build_dir="" result
+  local -a image_options=()
+  read -r -a image_options <<< "$extra_args"
+  if openstack image show "$image_name" >/dev/null 2>&1; then
+    existing_image_id=$(openstack image show "$image_name" -f value -c id) || return 1
+  fi
+  if [[ -n $existing_image_id && -z $force_rebuild ]]; then
+    return 0
+  fi
+
+  cleanup_image_build() {
+    result=$?
+    trap - EXIT
+    if [[ -n $build_dir ]]; then
+      if (( result == 125 || result >= 128 )); then
+        echo "Image build retained for recovery: $build_dir" >&2
+      else
+        rm -rf -- "$build_dir" || result=1
+      fi
+    fi
+    exit "$result"
+  }
+  trap cleanup_image_build EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  echo "Building $image_name"
+  build_dir=$(mktemp -d ./image-build-XXXXXX) || return 1
+  if [[ -n $xz_decompress ]]; then
+    wget -q -O "$build_dir/image.qcow2.xz" -- "$image_url" || return 1
+    xz -dc -- "$build_dir/image.qcow2.xz" > "$build_dir/image.qcow2" || return 1
+  else
+    wget -q -O "$build_dir/image.qcow2" -- "$image_url" || return 1
+  fi
+  run_linux_cmd_in_qcow2_image "$build_dir/image.qcow2" "$cmd" "$mount_args" || return $?
+  if [[ -n $injection_source_dir ]]; then
+    copy_files_to_qcow2_image "$build_dir/image.qcow2" \
+      "$injection_source_dir" "$injection_target_dir" "$mount_args" || return $?
+  fi
+  qemu-img convert "$build_dir/image.qcow2" "$build_dir/image.raw" || return 1
+  if [[ -n $existing_image_id ]]; then
+    # Upload the replacement before deleting the active image.
+    new_image_id=$(openstack image create "$image_name" --file "$build_dir/image.raw" \
+      --progress "${image_options[@]}" -f value -c id) || return 1
+    [[ -n $new_image_id ]] || return 1
+    if ! openstack image delete "$existing_image_id"; then
+      echo "Unable to replace existing image $existing_image_id; deleting replacement $new_image_id" >&2
+      openstack image delete "$new_image_id" || true
+      return 1
+    fi
+  else
+    openstack image create "$image_name" --file "$build_dir/image.raw" "${image_options[@]}" || return 1
+  fi
+)
