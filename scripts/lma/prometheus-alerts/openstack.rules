@@ -53,6 +53,46 @@ groups:
 
 - name: neutron
   rules:
+  # Each deployment node currently runs the OVN metadata agent.
+  - alert: OVNMetadataDockerSocketUnavailable
+    expr: ovn_metadata_docker_socket_ok{job="custom"} == 0
+    for: 2m
+    labels:
+      severity: P3
+      service: neutron
+    annotations:
+      summary: "OVN metadata Docker access failed on {{ $labels.instance }}"
+      description: "The metadata agent cannot access Docker. New VM metadata may fail."
+
+  - alert: OVNMetadataCheckStale
+    expr: time() - ovn_metadata_check_timestamp_seconds{job="custom"} > 900
+    for: 2m
+    labels:
+      severity: P3
+      service: neutron
+    annotations:
+      summary: "OVN metadata check is stale on {{ $labels.instance }}"
+
+  - alert: OVNMetadataCheckMissing
+    expr: |
+      (up{job="custom"} == 1)
+      unless on(instance) ovn_metadata_check_timestamp_seconds{job="custom"}
+    for: 15m
+    labels:
+      severity: P3
+      service: neutron
+    annotations:
+      summary: "OVN metadata check is missing on {{ $labels.instance }}"
+
+  - alert: CustomExporterTargetDown
+    expr: up{job="custom"} == 0
+    for: 5m
+    labels:
+      severity: P3
+      service: monitoring
+    annotations:
+      summary: "Custom exporter is down on {{ $labels.instance }}"
+
   - alert: PublicIpsAlmostExhausted
     expr: |
       (sum by (network_name) (openstack_neutron_network_ip_availabilities_used{network_name="public1"}))/sum by (network_name) (openstack_neutron_network_ip_availabilities_total{network_name="public1"}) * 100 > 80

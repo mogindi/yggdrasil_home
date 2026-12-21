@@ -2,7 +2,7 @@
 
 shopt -s nocasematch
 
-output_file=/tmp/custom_metrics/docker_containers_status.json
+output_file="${CUSTOM_METRICS_DIR:-/tmp/custom_metrics}/docker_containers_status.json"
 
 
 docker_ps=$(docker ps -a --format '{{ .Names }},{{ .Status }}')
@@ -14,12 +14,12 @@ do
     container_name=$(echo $cont | cut -d ',' -f 1 | sed 's/-/_/g')
     container_status=$(echo $cont | cut -d ',' -f 2)
     container_status_code=-1
-    if [[ $container_status =~ up.*healthy.* ]]; then
-        container_status_code=1
-    elif [[ $container_status =~ up.*unhealthy.* ]]; then
+    if [[ $container_status =~ ^up.*\(unhealthy\) ]]; then
         container_status_code=0
-    elif [[ $container_status =~ up.*starting.* ]]; then
+    elif [[ $container_status =~ ^up.*starting.* ]]; then
         container_status_code=0.5
+    elif [[ $container_status =~ ^up.*\(healthy\) ]]; then
+        container_status_code=1
     # no health check
     elif [[ $container_status =~ up.* ]]; then
         container_status_code=1
@@ -31,4 +31,8 @@ done <<< "$docker_ps"
 # close curl brackets
 metrics=$(echo "${metrics::-2}}")
 
-echo "$metrics" > $output_file
+tmp_file=$(mktemp "${output_file}.XXXXXX") || exit 1
+trap 'rm -f -- "$tmp_file"' EXIT
+printf '%s\n' "$metrics" > "$tmp_file" || exit 1
+chmod 0644 "$tmp_file" || exit 1
+mv -f -- "$tmp_file" "$output_file"

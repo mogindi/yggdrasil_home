@@ -1,0 +1,73 @@
+rule_files:
+  - ../openstack.rules
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'ovn_metadata_docker_socket_ok{job="custom",instance="hyper01:8079"}'
+        values: '1 0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: OVNMetadataDockerSocketUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: OVNMetadataDockerSocketUnavailable
+        exp_alerts:
+          - exp_labels:
+              instance: hyper01:8079
+              job: custom
+              severity: P3
+              service: neutron
+            exp_annotations:
+              summary: OVN metadata Docker access failed on hyper01:8079
+              description: The metadata agent cannot access Docker. New VM metadata may fail.
+
+  - interval: 1m
+    input_series:
+      - series: 'ovn_metadata_check_timestamp_seconds{job="custom",instance="hyper01:8079"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: OVNMetadataCheckStale
+        exp_alerts:
+          - exp_labels:
+              instance: hyper01:8079
+              job: custom
+              severity: P3
+              service: neutron
+            exp_annotations:
+              summary: OVN metadata check is stale on hyper01:8079
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="custom",instance="hyper01:8079"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OVNMetadataCheckMissing
+        exp_alerts:
+          - exp_labels:
+              instance: hyper01:8079
+              job: custom
+              severity: P3
+              service: neutron
+            exp_annotations:
+              summary: OVN metadata check is missing on hyper01:8079
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="custom",instance="hyper01:8079"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CustomExporterTargetDown
+        exp_alerts:
+          - exp_labels:
+              instance: hyper01:8079
+              job: custom
+              severity: P3
+              service: monitoring
+            exp_annotations:
+              summary: Custom exporter is down on hyper01:8079
