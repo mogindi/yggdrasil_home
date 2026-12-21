@@ -652,6 +652,11 @@ Below is a complete catalog of Make targets in this repo.
   `ENV=aio`, this target uploads only the Ubuntu Noble image; the Magnum
   initialization also uploads the Fedora CoreOS 38 image required by its
   cluster template.
+  Image modifications use a host-local lock for each NBD device. Builds on the
+  same host must share `YGGDRASIL_NBD_LOCK_DIR` if it is overridden, including
+  builds running in containers. A cleanup failure leaves the image artifacts
+  for recovery and reports the affected device or mount. Unmount the filesystem
+  before disconnecting its NBD device.
 - `openstack-cinder-backup-test` — creates temporary volumes and backups to
   verify the RadosGW-backed Cinder full, incremental, restore, and
   create-from-backup workflows, then removes them.
