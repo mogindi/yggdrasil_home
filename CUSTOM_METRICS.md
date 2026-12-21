@@ -17,3 +17,21 @@ To notify on a metric, add a Prometheus alert rule under
 scripts/lma/prometheus-alerts; the existing Alertmanager route handles delivery
 and uses PagerDuty only when that integration is enabled. Deploy rules with the
 normal reviewed monitoring workflow.
+
+## OVN metadata monitoring
+
+The existing `custom-metrics-scripts` service runs the scripts in
+`scripts/lma/custom_metrics` repeatedly, waiting 300 seconds between cycles.
+`ovn_metadata.sh` checks Docker access from inside the OVN metadata agent and
+publishes a success gauge and the timestamp of every completed check. A
+failed check still updates the timestamp. The alerts in `openstack.rules`
+cover failed checks, stale or missing checks, and an unavailable exporter.
+
+The `custom` scrape targets currently correspond to deployment nodes, each of
+which runs the OVN metadata agent. Update the target selection and missing-check
+alert if the deployment gains nodes without that agent. This check diagnoses
+Docker access. Guest-side metadata and first-boot execution need separate canary
+checks to cover the full path.
+
+Run the collector tests with `python3 -m unittest discover -s scripts/lma/tests`.
+Run the alert tests with `promtool test rules scripts/lma/prometheus-alerts/tests/openstack-metadata.rules.test.yml`.
