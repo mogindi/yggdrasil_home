@@ -1,0 +1,10 @@
+ARG BASE_IMAGE=quay.io/openstack.kolla/heat-api:2025.2-ubuntu-noble
+FROM ${BASE_IMAGE}
+
+# uWSGI reads UWSGI_* settings before loading Kolla's generated ini.
+# Kolla's processes setting remains the upper bound.
+ENV UWSGI_CHEAPER=1 \
+    UWSGI_CHEAPER_INITIAL=1 \
+    UWSGI_CHEAPER_STEP=1 \
+    UWSGI_CHEAPER_ALGO=spare \
+    UWSGI_CHEAPER_OVERLOAD=3

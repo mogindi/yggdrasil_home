@@ -1,0 +1,112 @@
+---
+- name: Validate Heat adaptive worker settings
+  ansible.builtin.import_tasks: heat_adaptive_workers_validate.yml
+
+- name: Build Heat adaptive worker images on each deployment node
+  block:
+    - name: Create temporary Heat image build context
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: heat-adaptive-workers
+      register: heat_adaptive_build_context
+
+    - name: Stage Heat image overlays
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/kolla-ansible/heat-adaptive-workers/"
+        dest: "{{ heat_adaptive_build_context.path }}/"
+        mode: preserve
+
+    - name: Check for the base Heat images
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - "{{ yggdrasil_heat_adaptive_base_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_base_tag }}"
+      loop:
+        - api
+        - engine
+      register: heat_adaptive_base_images
+      failed_when: false
+      changed_when: false
+
+    - name: Pull missing base Heat images
+      ansible.builtin.command:
+        argv:
+          - docker
+          - pull
+          - "{{ yggdrasil_heat_adaptive_base_prefix }}/heat-{{ item.item }}:{{ yggdrasil_heat_adaptive_base_tag }}"
+      loop: "{{ heat_adaptive_base_images.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc != 0
+
+    - name: Inspect existing Heat overlay image IDs
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - --format
+          - "{{ '{{.Id}}' }}"
+          - "{{ yggdrasil_heat_adaptive_image_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_image_tag }}"
+      loop:
+        - api
+        - engine
+      register: heat_adaptive_previous_images
+      failed_when: false
+      changed_when: false
+
+    - name: Build Heat API and engine overlays
+      ansible.builtin.command:
+        argv:
+          - docker
+          - build
+          - --network
+          - none
+          - --build-arg
+          - "BASE_IMAGE={{ yggdrasil_heat_adaptive_base_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_base_tag }}"
+          - --file
+          - "{{ heat_adaptive_build_context.path }}/Dockerfile.{{ item }}"
+          - --tag
+          - "{{ yggdrasil_heat_adaptive_image_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_image_tag }}"
+          - "{{ heat_adaptive_build_context.path }}"
+      loop:
+        - api
+        - engine
+      changed_when: false
+
+    - name: Inspect built Heat overlay image IDs
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - inspect
+          - --format
+          - "{{ '{{.Id}}' }}"
+          - "{{ yggdrasil_heat_adaptive_image_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_image_tag }}"
+      loop:
+        - api
+        - engine
+      register: heat_adaptive_built_images
+      changed_when: >-
+        heat_adaptive_previous_images.results[0 if item == 'api' else 1].stdout
+        != heat_adaptive_built_images.stdout
+
+    - name: Publish Heat overlays to the configured registry
+      ansible.builtin.command:
+        argv:
+          - docker
+          - push
+          - "{{ yggdrasil_heat_adaptive_image_prefix }}/heat-{{ item }}:{{ yggdrasil_heat_adaptive_image_tag }}"
+      loop:
+        - api
+        - engine
+      run_once: true
+      when: openstack_heat_adaptive_push_images | default(false) | bool
+  always:
+    - name: Remove temporary Heat image build context
+      ansible.builtin.file:
+        path: "{{ heat_adaptive_build_context.path }}"
+        state: absent
+      when: heat_adaptive_build_context.path is defined

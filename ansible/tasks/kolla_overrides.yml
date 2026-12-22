@@ -39,6 +39,24 @@
     yggdrasil_effective_kolla_globals: "{{ kolla_globals | default({}) }}"
     yggdrasil_extra_cinder_ceph_backends: []
 
+- name: Load Heat adaptive worker image settings
+  ansible.builtin.include_vars: ../vars/heat_adaptive_workers.yml
+  when: openstack_heat_adaptive_workers_enabled | default(false) | bool
+
+- name: Validate Heat adaptive worker settings
+  ansible.builtin.import_tasks: heat_adaptive_workers_validate.yml
+  when: openstack_heat_adaptive_workers_enabled | default(false) | bool
+
+- name: Select Heat adaptive worker images in Kolla
+  ansible.builtin.set_fact:
+    yggdrasil_effective_kolla_globals: >-
+      {{ yggdrasil_effective_kolla_globals | combine({
+        'heat_api_image_full': yggdrasil_heat_adaptive_image_prefix ~ '/heat-api:' ~ yggdrasil_heat_adaptive_image_tag,
+        'heat_engine_image_full': yggdrasil_heat_adaptive_image_prefix ~ '/heat-engine:' ~ yggdrasil_heat_adaptive_image_tag,
+        'heat_api_workers': openstack_heat_adaptive_api_max_workers | default(4) | int
+      }) }}
+  when: openstack_heat_adaptive_workers_enabled | default(false) | bool
+
 - name: Get configured or default Cinder Ceph backends
   ansible.builtin.set_fact:
     yggdrasil_existing_cinder_ceph_backends: >-

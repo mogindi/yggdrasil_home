@@ -1,0 +1,113 @@
+--- a/heat/common/messaging.py
++++ b/heat/common/messaging.py
+@@ -18,6 +18,7 @@
+ from oslo_messaging.rpc import dispatcher
+ from osprofiler import profiler
+
++from heat.common import adaptive_rpc
+ from heat.common import context
+
+
+@@ -122,7 +123,8 @@
+     access_policy = dispatcher.DefaultRPCAccessPolicy
+     return oslo_messaging.get_rpc_server(TRANSPORT, target, [endpoint],
+                                          serializer=serializer,
+-                                         access_policy=access_policy)
++                                         access_policy=access_policy,
++                                         server_cls=adaptive_rpc.AdaptiveRPCServer)
+
+
+ def get_rpc_client(**kwargs):
+--- /dev/null
++++ b/heat/common/adaptive_rpc.py
+@@ -0,0 +1,90 @@
++#
++# Licensed under the Apache License, Version 2.0 (the "License"); you may
++# not use this file except in compliance with the License. You may obtain
++# a copy of the License at
++#
++#      http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
++# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
++# License for the specific language governing permissions and limitations
++# under the License.
++
++import functools
++import logging
++import threading
++
++import futurist
++from oslo_messaging.rpc import server
++
++
++LOG = logging.getLogger(__name__)
++MAINTENANCE_INTERVAL = 5
++
++
++class MaintainedThreadPool(futurist.DynamicThreadPoolExecutor):
++    """Grow on demand and retire idle RPC threads even without new work."""
++
++    def __init__(self, max_workers):
++        super().__init__(max_workers=max_workers, min_workers=1)
++        self._peak_workers = 0
++        self._maintenance_stop = threading.Event()
++        self._maintenance_thread = threading.Thread(
++            target=self._maintain, name='heat-rpc-pool-maintenance',
++            daemon=True)
++        self._maintenance_thread.start()
++
++    def submit(self, fn, *args, **kwargs):
++        future = super().submit(fn, *args, **kwargs)
++        workers = self.num_workers
++        if workers > self._peak_workers:
++            self._peak_workers = workers
++            LOG.info("Heat RPC pool reached %d threads", workers)
++        return future
++
++    def _maintain(self):
++        while not self._maintenance_stop.wait(MAINTENANCE_INTERVAL):
++            try:
++                before = self.num_workers
++                self.maintain()
++                if self.num_workers < before:
++                    LOG.debug("Heat RPC pool shrank to %d threads",
++                              self.num_workers)
++            except Exception:
++                LOG.exception("Failed to maintain the Heat RPC thread pool")
++
++    def shutdown(self, wait=True):
++        self._maintenance_stop.set()
++        if wait:
++            self._maintenance_thread.join()
++        super().shutdown(wait=wait)
++
++
++def make_executor(max_workers):
++    # DynamicThreadPoolExecutor requires its minimum to be below its maximum.
++    if max_workers == 1:
++        return futurist.ThreadPoolExecutor(max_workers=1)
++    return MaintainedThreadPool(max_workers=max_workers)
++
++
++class AdaptiveRPCServer(server.RPCServer):
++    """Use a native dynamic executor for this Heat engine image."""
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        if self.executor_type != 'threading':
++            raise RuntimeError("Heat adaptive RPC requires native threading")
++        # oslo.messaging creates the executor during start(). Its public
++        # server_cls hook allows this per-server factory to be installed.
++        self._executor_cls = make_executor
++
++    @functools.wraps(server.RPCServer.start)
++    def start(self, *args, **kwargs):
++        try:
++            return super().start(*args, **kwargs)
++        except Exception:
++            # Release the maintenance thread if the listener could not start.
++            if self._work_executor is not None:
++                self._work_executor.shutdown(wait=True)
++            raise

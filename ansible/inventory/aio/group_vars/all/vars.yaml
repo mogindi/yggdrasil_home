@@ -86,6 +86,10 @@ storage_ceph_no_redundancy_warning: true
 storage_ceph_rgw_frontend_port: 6780
 openstack_ceph_rgw_vip_port: 6780
 
+# Build and select the Heat API and engine adaptive worker image overlays.
+openstack_heat_adaptive_workers_enabled: false
+# The API maximum is the Kolla uWSGI process count when enabled.
+openstack_heat_adaptive_api_max_workers: 4
 openstack_release: 2025.2
 # AIO has a single Ceph failure domain, so it does not expose the replicated
 # production volume backend.

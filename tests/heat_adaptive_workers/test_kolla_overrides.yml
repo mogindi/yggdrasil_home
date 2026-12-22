@@ -1,0 +1,61 @@
+---
+- name: Test Heat adaptive worker Kolla overrides
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    openstack_release: "2025.2"
+    openstack_heat_adaptive_api_max_workers: 6
+    kolla_globals:
+      example_existing_global: retained
+    yggdrasil_kolla_overrides_globals_only: true
+  tasks:
+    - name: Create temporary configuration directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: heat-adaptive-test
+      register: test_config
+
+    - name: Test the enabled and disabled configurations
+      block:
+        - name: Apply enabled Heat settings
+          ansible.builtin.include_tasks: ../../ansible/tasks/kolla_overrides.yml
+          vars:
+            openstack_heat_adaptive_workers_enabled: true
+            yggdrasil_kolla_config_dir: "{{ test_config.path }}"
+
+        - name: Read enabled Kolla globals
+          ansible.builtin.slurp:
+            src: "{{ test_config.path }}/globals.d/99-yggdrasil-ansible.yml"
+          register: enabled_globals
+
+        - name: Check enabled image selection and limits
+          ansible.builtin.assert:
+            that:
+              - (enabled_globals.content | b64decode | from_yaml).example_existing_global == 'retained'
+              - (enabled_globals.content | b64decode | from_yaml).heat_api_workers == 6
+              - (enabled_globals.content | b64decode | from_yaml).heat_api_image_full == 'localhost/yggdrasil/heat-api:2025.2-ubuntu-noble-yggdrasil-adaptive-v1'
+              - (enabled_globals.content | b64decode | from_yaml).heat_engine_image_full == 'localhost/yggdrasil/heat-engine:2025.2-ubuntu-noble-yggdrasil-adaptive-v1'
+
+        - name: Apply disabled Heat settings
+          ansible.builtin.include_tasks: ../../ansible/tasks/kolla_overrides.yml
+          vars:
+            openstack_heat_adaptive_workers_enabled: false
+            yggdrasil_kolla_config_dir: "{{ test_config.path }}"
+
+        - name: Read disabled Kolla globals
+          ansible.builtin.slurp:
+            src: "{{ test_config.path }}/globals.d/99-yggdrasil-ansible.yml"
+          register: disabled_globals
+
+        - name: Check that the normal images remain selected
+          ansible.builtin.assert:
+            that:
+              - (disabled_globals.content | b64decode | from_yaml).example_existing_global == 'retained'
+              - (disabled_globals.content | b64decode | from_yaml).heat_api_image_full is not defined
+              - (disabled_globals.content | b64decode | from_yaml).heat_engine_image_full is not defined
+      always:
+        - name: Remove temporary configuration directory
+          ansible.builtin.file:
+            path: "{{ test_config.path }}"
+            state: absent

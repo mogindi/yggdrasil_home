@@ -441,3 +441,6 @@
         path: "{{ image_build_dir.path }}"
         state: absent
       
+
+- name: Prepare opt-in Heat adaptive worker images
+  ansible.builtin.import_playbook: prepare_heat_adaptive_workers.yml
