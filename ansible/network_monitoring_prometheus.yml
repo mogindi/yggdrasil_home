@@ -1,0 +1,138 @@
+---
+# Roll only the Prometheus server configuration. Kolla's full Prometheus role
+# also reconciles other exporters and can bootstrap database credentials.
+- name: Roll out network rules to Prometheus one server at a time
+  hosts: deployment_nodes
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    prometheus_server_dir: /etc/kolla/prometheus-server
+  tasks:
+    - name: Confirm the Prometheus server is running
+      ansible.builtin.command: docker exec prometheus_server test -r /etc/prometheus/prometheus.yml
+      changed_when: false
+
+    - name: Read the current server configuration for validation and recovery
+      ansible.builtin.slurp:
+        src: "{{ prometheus_server_dir }}/prometheus.yml"
+      register: network_prom_config
+      no_log: true
+
+    - name: Check whether the target rules already exist
+      ansible.builtin.stat:
+        path: "{{ prometheus_server_dir }}/network-route-targets.rules"
+      register: network_prom_target_stat
+
+    - name: Check that the Kolla configuration can be updated safely
+      ansible.builtin.assert:
+        that:
+          - "'/etc/prometheus/routes.rules' in ((network_prom_config.content | b64decode | from_yaml).rule_files | default([]))"
+          - >-
+            '/etc/prometheus/network-route-targets.rules' in ((network_prom_config.content | b64decode | from_yaml).rule_files | default([])) or
+            (network_prom_config.content | b64decode | regex_search('(?m)^- /etc/prometheus/routes[.]rules$')) is not none
+      no_log: true
+
+    - name: Stage and verify the network rules
+      block:
+        - name: Copy route alerts into the server configuration
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../scripts/lma/prometheus-alerts/routes.rules"
+            dest: "{{ prometheus_server_dir }}/routes.rules"
+            mode: '0660'
+            backup: true
+          register: network_prom_routes_file
+
+        - name: Copy expected targets into the server configuration
+          ansible.builtin.copy:
+            src: "{{ network_prometheus_config_dir | default(playbook_dir ~ '/../workspace/etc/kolla/config/prometheus') }}/network-route-targets.rules"
+            dest: "{{ prometheus_server_dir }}/network-route-targets.rules"
+            mode: '0660'
+            backup: true
+          register: network_prom_targets_file
+
+        - name: Add the expected-target rule file to the server configuration
+          ansible.builtin.lineinfile:
+            path: "{{ prometheus_server_dir }}/prometheus.yml"
+            insertafter: '^- /etc/prometheus/routes[.]rules$'
+            line: '- /etc/prometheus/network-route-targets.rules'
+            mode: '0660'
+          when: >-
+            '/etc/prometheus/network-route-targets.rules' not in ((network_prom_config.content | b64decode | from_yaml).rule_files | default([]))
+          register: network_prom_reference
+          no_log: true
+
+        - name: Validate the staged configuration and referenced rule files
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import pathlib, sys, yaml
+                root = pathlib.Path(sys.argv[1])
+                config = yaml.safe_load((root / 'prometheus.yml').read_text())
+                rules = config['rule_files']
+                assert '/etc/prometheus/routes.rules' in rules
+                assert '/etc/prometheus/network-route-targets.rules' in rules
+                assert all((root / pathlib.PurePosixPath(rule).name).is_file() for rule in rules)
+              - "{{ prometheus_server_dir }}"
+          changed_when: false
+          no_log: true
+
+        - name: Restart only the Prometheus server when its configuration changed
+          ansible.builtin.command: docker restart --time 30 prometheus_server
+          when: >-
+            network_prom_routes_file.changed or network_prom_targets_file.changed or
+            (network_prom_reference.changed | default(false))
+          register: network_prom_restart
+
+        - name: Verify loaded rules and fresh metrics for every expected target
+          ansible.builtin.script: >-
+            {{ playbook_dir }}/../scripts/lma/network_monitoring/check_prometheus.py
+            {{ network_openstack_mgmt_ip.split('/')[0] }}
+          register: network_prom_verify
+          until: network_prom_verify.rc == 0
+          retries: 72
+          delay: 5
+          changed_when: false
+
+      rescue:
+        - name: Restore the previous route rules
+          ansible.builtin.copy:
+            src: "{{ network_prom_routes_file.backup_file }}"
+            dest: "{{ prometheus_server_dir }}/routes.rules"
+            remote_src: true
+            mode: '0660'
+          when: network_prom_routes_file.backup_file is defined
+
+        - name: Restore the previous target rules
+          ansible.builtin.copy:
+            src: "{{ network_prom_targets_file.backup_file }}"
+            dest: "{{ prometheus_server_dir }}/network-route-targets.rules"
+            remote_src: true
+            mode: '0660'
+          when: network_prom_targets_file.backup_file is defined
+
+        - name: Remove newly created target rules on rollback
+          ansible.builtin.file:
+            path: "{{ prometheus_server_dir }}/network-route-targets.rules"
+            state: absent
+          when:
+            - network_prom_targets_file.changed | default(false)
+            - not network_prom_target_stat.stat.exists
+
+        - name: Restore the previous server configuration
+          ansible.builtin.copy:
+            content: "{{ network_prom_config.content | b64decode }}"
+            dest: "{{ prometheus_server_dir }}/prometheus.yml"
+            mode: '0660'
+          when: network_prom_reference.changed | default(false)
+          no_log: true
+
+        - name: Restart the server with its previous configuration
+          ansible.builtin.command: docker restart --time 30 prometheus_server
+          when: network_prom_restart.changed | default(false)
+
+        - name: Stop the rollout after restoring the previous configuration
+          ansible.builtin.fail:
+            msg: Prometheus network rule deployment failed. The previous configuration was restored.

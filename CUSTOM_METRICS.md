@@ -66,12 +66,13 @@ configuration is opt-in per host, so other inventories retain the original
 route checks.
 
 For a monitoring-only rollout, run `ansible/network_monitoring.yml` with
-the intended inventory, then reconfigure Prometheus through the normal Kolla
-workflow. The playbook checks live state before switching the collector and
-restarts the custom metrics runner one node at a time. It does not configure
-network routes. The controller's Kolla configuration directory can be
-specified with `network_prometheus_config_dir` when deploying from a separate
-checkout.
+the intended inventory. The playbook checks live state before switching the
+collector and restarts the custom metrics runner one node at a time. It stages
+the Kolla configuration and restarts only the Prometheus server on each host,
+verifying loaded rules and fresh metrics before proceeding. A failed Prometheus
+rollout restores the previous configuration. The playbook does not configure
+network routes. The controller's Kolla configuration directory can be specified
+with `network_prometheus_config_dir` when deploying from a separate checkout.
 
 Run the collector tests with `python3 -m unittest discover -s scripts/lma/tests`
 and the alert tests with

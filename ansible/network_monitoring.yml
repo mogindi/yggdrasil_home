@@ -51,3 +51,6 @@
   tasks:
     - name: Install network alert rules and expected targets
       ansible.builtin.import_tasks: tasks/network_monitoring_rules.yml
+
+- name: Roll out the staged Prometheus rules
+  ansible.builtin.import_playbook: network_monitoring_prometheus.yml
