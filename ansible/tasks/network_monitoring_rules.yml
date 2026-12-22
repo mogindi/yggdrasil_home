@@ -1,0 +1,14 @@
+---
+- name: Install network alert rules in the Kolla configuration
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/lma/prometheus-alerts/routes.rules"
+    dest: "{{ network_prometheus_config_dir | default(playbook_dir ~ '/../workspace/etc/kolla/config/prometheus') }}/routes.rules"
+    mode: '0644'
+  register: network_monitoring_rules
+
+- name: Render expected route monitoring targets for Prometheus
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/templates/network-route-targets.rules.j2"
+    dest: "{{ network_prometheus_config_dir | default(playbook_dir ~ '/../workspace/etc/kolla/config/prometheus') }}/network-route-targets.rules"
+    mode: '0644'
+  register: network_monitoring_targets

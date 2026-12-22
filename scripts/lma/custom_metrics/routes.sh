@@ -1,5 +1,13 @@
 #!/bin/bash
 
+# Production inventory enables the structured collector. Other inventories
+# retain the original route checks until their expectations are configured.
+if [[ -x /opt/yggdrasil-network-monitoring/collect.py ]]; then
+  exec /opt/yggdrasil-network-monitoring/collect.py \
+    --config /etc/yggdrasil/network-monitoring.json \
+    --output /tmp/custom_metrics/network_routes_status.json
+fi
+
 output_file="/tmp/custom_metrics/network_routes_status.json"
 main_routes_service="/etc/systemd/system/network_create_routes.service"
 route_table_services_dir="/etc/systemd/system"

@@ -8,3 +8,61 @@ groups:
       severity: critical
     annotations:
       summary: One or more routing tables are missing expected routes
+
+  - alert: NetworkPolicyRulesMismatch
+    expr: network_policy_rules_all_healthy{job="custom"} == 0
+    for: 5m
+    labels:
+      severity: critical
+      service: network
+    annotations:
+      summary: "Policy routing differs from inventory on {{ $labels.instance }}"
+
+  - alert: NetworkDefaultRoutesMismatch
+    expr: network_defaults_all_healthy{job="custom"} == 0
+    for: 5m
+    labels:
+      severity: critical
+      service: network
+    annotations:
+      summary: "A main-table default route differs from inventory on {{ $labels.instance }}"
+
+  - alert: NetworkRoutesCollectionFailed
+    expr: network_routes_collection_success{job="custom"} == 0
+    for: 2m
+    labels:
+      severity: critical
+      service: monitoring
+    annotations:
+      summary: "Network route collection failed on {{ $labels.instance }}"
+
+  - alert: NetworkRoutesCollectorStale
+    expr: time() - network_routes_last_success_timestamp_seconds{job="custom"} > 900
+    for: 2m
+    labels:
+      severity: critical
+      service: monitoring
+    annotations:
+      summary: "Network route collection is stale on {{ $labels.instance }}"
+
+  - alert: NetworkRoutesCollectorMissing
+    expr: |
+      (network_routes_monitoring_expected and on(job, instance) (up{job="custom"} == 1))
+      unless on(job, instance) network_routes_last_success_timestamp_seconds{job="custom"}
+    for: 5m
+    labels:
+      severity: critical
+      service: monitoring
+    annotations:
+      summary: "Network route collector metrics are missing on {{ $labels.instance }}"
+
+  - alert: NetworkRoutesTargetMissing
+    expr: |
+      network_routes_monitoring_expected
+      unless on(job, instance) up{job="custom"}
+    for: 5m
+    labels:
+      severity: critical
+      service: monitoring
+    annotations:
+      summary: "Expected network monitoring target is missing on {{ $labels.instance }}"

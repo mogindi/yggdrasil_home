@@ -1,0 +1,79 @@
+rule_files:
+  - ../routes.rules
+  - network-route-targets.fixture.yml
+evaluation_interval: 1m
+
+tests:
+  - name: stale collection and healthy exporter
+    interval: 1m
+    input_series:
+      - series: 'up{job="custom",instance="host1:8079"}'
+        values: '1x20'
+      - series: 'network_routes_last_success_timestamp_seconds{job="custom",instance="host1:8079"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: NetworkRoutesCollectorStale
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: NetworkRoutesCollectorStale
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: monitoring}
+            exp_annotations:
+              summary: "Network route collection is stale on host1:8079"
+
+  - name: missing collector and removed target
+    interval: 1m
+    input_series:
+      - series: 'up{job="custom",instance="host1:8079"}'
+        values: '1x10 stale'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkRoutesCollectorMissing
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: monitoring}
+            exp_annotations:
+              summary: "Network route collector metrics are missing on host1:8079"
+      - eval_time: 16m
+        alertname: NetworkRoutesTargetMissing
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: monitoring}
+            exp_annotations:
+              summary: "Expected network monitoring target is missing on host1:8079"
+
+  - name: collection failures and network mismatches
+    interval: 1m
+    input_series:
+      - series: 'network_routes_collection_success{job="custom",instance="host1:8079"}'
+        values: '0x10'
+      - series: 'network_policy_rules_all_healthy{job="custom",instance="host1:8079"}'
+        values: '0x10'
+      - series: 'network_defaults_all_healthy{job="custom",instance="host1:8079"}'
+        values: '0x10'
+      - series: 'network_routes_all_healthy{job="custom",instance="host1:8079"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NetworkRoutesCollectionFailed
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: monitoring}
+            exp_annotations:
+              summary: "Network route collection failed on host1:8079"
+      - eval_time: 5m
+        alertname: NetworkPolicyRulesMismatch
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: network}
+            exp_annotations:
+              summary: "Policy routing differs from inventory on host1:8079"
+      - eval_time: 5m
+        alertname: NetworkDefaultRoutesMismatch
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical, service: network}
+            exp_annotations:
+              summary: "A main-table default route differs from inventory on host1:8079"
+      - eval_time: 5m
+        alertname: NetworkRoutesMismatch
+        exp_alerts:
+          - exp_labels: {job: custom, instance: "host1:8079", severity: critical}
+            exp_annotations:
+              summary: "One or more routing tables are missing expected routes"

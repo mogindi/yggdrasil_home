@@ -1,0 +1,8 @@
+groups:
+  - name: NetworkRoutesExpectedTargets
+    rules:
+      - record: network_routes_monitoring_expected
+        expr: vector(1)
+        labels:
+          job: custom
+          instance: "host1:8079"

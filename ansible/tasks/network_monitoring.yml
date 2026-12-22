@@ -1,0 +1,64 @@
+---
+# Install the inventory-backed collector. The manifest contains desired state
+# only. This task never changes routes or routing rules.
+- name: Ensure network monitoring directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/yggdrasil-network-monitoring
+    - /opt/custom_metrics
+    - /etc/yggdrasil
+
+- name: Install network monitoring collector
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/lma/network_monitoring/collect.py"
+    dest: /opt/yggdrasil-network-monitoring/collect.py
+    mode: '0755'
+  register: network_monitoring_collector
+
+- name: Render inventory-backed network monitoring expectations
+  ansible.builtin.copy:
+    content: >-
+      {{ {'main_routes': network_extra_routes_main_table.routes,
+          'route_tables': network_extra_route_tables,
+          'main_defaults': network_expected_main_defaults,
+          'host_addresses': network_attached_prov_ips,
+          'policy_lookups': network_expected_policy_lookups,
+          'policy_table_precedence': network_expected_policy_table_precedence} | to_nice_json }}
+    dest: /etc/yggdrasil/network-monitoring.json
+    mode: '0644'
+    validate: /opt/yggdrasil-network-monitoring/collect.py --validate --config %s
+  register: network_monitoring_manifest
+
+- name: Check the staged expectations against live routing without changing it
+  ansible.builtin.command:
+    argv:
+      - /opt/yggdrasil-network-monitoring/collect.py
+      - --check-live
+      - --config
+      - /etc/yggdrasil/network-monitoring.json
+  changed_when: false
+  when: network_monitoring_check_live | default(false) | bool
+
+- name: Install route collector entry point
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/lma/custom_metrics/routes.sh"
+    dest: /opt/custom_metrics/routes.sh
+    mode: '0755'
+  register: network_monitoring_entrypoint
+
+- name: Install fault-isolated custom metrics runner
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../custom_exporter/custom-metrics-runner.sh"
+    dest: /usr/local/bin/custom-metrics-runner.sh
+    mode: '0755'
+  register: network_monitoring_runner
+
+- name: Install custom metrics service unit
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../custom_exporter/custom-metrics-scripts.service"
+    dest: /etc/systemd/system/custom-metrics-scripts.service
+    mode: '0644'
+  register: network_monitoring_unit

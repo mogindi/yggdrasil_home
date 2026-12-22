@@ -1,0 +1,53 @@
+---
+# Monitoring-only rollout. Does not run the network provisioning tasks.
+- name: Deploy inventory-backed network collectors one node at a time
+  hosts: deployment_nodes
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    network_monitoring_check_live: true
+  tasks:
+    - name: Confirm the existing custom metrics service is active
+      ansible.builtin.command: systemctl is-active custom-metrics-scripts.service
+      changed_when: false
+
+    - name: Install monitoring assets and validate live state
+      ansible.builtin.import_tasks: tasks/network_monitoring.yml
+
+    - name: Restart the custom metrics runner when its configuration changes
+      ansible.builtin.systemd:
+        name: custom-metrics-scripts.service
+        daemon_reload: true
+        state: restarted
+      when: >-
+        network_monitoring_collector.changed or network_monitoring_manifest.changed or
+        network_monitoring_entrypoint.changed or network_monitoring_runner.changed or
+        network_monitoring_unit.changed
+
+    - name: Wait for a fresh healthy network snapshot from the runner
+      ansible.builtin.slurp:
+        src: /tmp/custom_metrics/network_routes_status.json
+      vars:
+        monitoring_changed: >-
+          {{ network_monitoring_collector.changed or network_monitoring_manifest.changed or
+             network_monitoring_entrypoint.changed or network_monitoring_runner.changed or
+             network_monitoring_unit.changed }}
+      register: network_monitoring_snapshot
+      failed_when: false
+      until: >-
+        network_monitoring_snapshot.content is defined and
+        (network_monitoring_snapshot.content | b64decode | from_json).get('network_routes_collection_success', 0) == 1 and
+        (network_monitoring_snapshot.content | b64decode | from_json).get('network_routes_last_success_timestamp_seconds', 0) | int >=
+          ((ansible_date_time.epoch | int) if (monitoring_changed | bool) else (ansible_date_time.epoch | int) - 900) and
+        (network_monitoring_snapshot.content | b64decode | from_json).get('network_routes_all_healthy', 0) == 1 and
+        (network_monitoring_snapshot.content | b64decode | from_json).get('network_policy_rules_all_healthy', 0) == 1 and
+        (network_monitoring_snapshot.content | b64decode | from_json).get('network_defaults_all_healthy', 0) == 1
+      retries: 100
+      delay: 3
+
+- name: Stage network alert rules on the deployment controller
+  hosts: deployment_controller
+  any_errors_fatal: true
+  tasks:
+    - name: Install network alert rules and expected targets
+      ansible.builtin.import_tasks: tasks/network_monitoring_rules.yml

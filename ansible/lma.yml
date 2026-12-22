@@ -16,6 +16,10 @@
         dest: /opt/
         mode: preserve
 
+    - name: Install inventory-backed network monitoring when configured
+      ansible.builtin.import_tasks: tasks/network_monitoring.yml
+      when: network_expected_main_defaults is defined
+
     - name: Setup custom exporter
       script: "{{ playbook_dir }}/../scripts/lma/custom-exporter.sh"
       args:
@@ -88,6 +92,10 @@
       command: "{{ playbook_dir }}/../scripts/lma/prometheus-alerts/copy-rules.sh"
       args:
         chdir: "{{ playbook_dir }}/.."
+
+    - name: Configure expected network monitoring targets when configured
+      ansible.builtin.import_tasks: tasks/network_monitoring_rules.yml
+      when: network_expected_policy_table_precedence is defined
 
 - name: PagerDuty integration
   tags: 

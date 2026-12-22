@@ -1,0 +1,11 @@
+[Unit]
+After=docker.service
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p /tmp/custom_metrics
+ExecStart=/usr/local/bin/custom-metrics-runner.sh
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

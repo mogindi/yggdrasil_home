@@ -1,0 +1,10 @@
+groups:
+  - name: NetworkRoutesExpectedTargets
+    rules:
+{% for node in groups['deployment_nodes'] if hostvars[node].network_expected_main_defaults is defined %}
+      - record: network_routes_monitoring_expected
+        expr: vector(1)
+        labels:
+          job: custom
+          instance: "{{ hostvars[node].network_openstack_mgmt_ip.split('/')[0] }}:8079"
+{% endfor %}

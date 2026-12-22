@@ -35,3 +35,44 @@ checks to cover the full path.
 
 Run the collector tests with `python3 -m unittest discover -s scripts/lma/tests`.
 Run the alert tests with `promtool test rules scripts/lma/prometheus-alerts/tests/openstack-metadata.rules.test.yml`.
+
+## Inventory-backed network monitoring
+
+When `network_expected_main_defaults` is set for a host, Ansible renders
+`/etc/yggdrasil/network-monitoring.json` from the host's default gateways,
+`network_extra_routes_main_table`, `network_extra_route_tables`,
+`network_expected_policy_table_precedence`, and
+`network_expected_policy_lookups`. The latter selects a source address from
+`network_attached_prov_ips` for each named source table. Keep the precedence
+and lookup expectations aligned with the intended routing policy.
+
+The collector compares the manifest with the kernel's routes and rules and
+the persistent route systemd units. It checks the preferred main-table IPv4
+and IPv6 defaults and performs read-only kernel lookups for the declared
+traffic flows. Lookups do not send packets. Gateway reachability still needs
+a separate probe.
+
+Each completed scan atomically publishes health gauges and
+`network_routes_last_success_timestamp_seconds`. Collection errors retain the
+previous success timestamp and set `network_routes_collection_success` to
+zero. A detected routing mismatch counts as a completed scan. The runner logs
+individual script failures and continues running the other collectors.
+
+The route rules alert on mismatches, failed or stale collection, missing
+collector metrics, and missing expected scrape targets. The expected targets
+are recording rules rendered from the inventory. The existing
+`CustomExporterTargetDown` alert covers scrape failures. The monitoring
+configuration is opt-in per host, so other inventories retain the original
+route checks.
+
+For a monitoring-only rollout, run `ansible/network_monitoring.yml` with
+the intended inventory, then reconfigure Prometheus through the normal Kolla
+workflow. The playbook checks live state before switching the collector and
+restarts the custom metrics runner one node at a time. It does not configure
+network routes. The controller's Kolla configuration directory can be
+specified with `network_prometheus_config_dir` when deploying from a separate
+checkout.
+
+Run the collector tests with `python3 -m unittest discover -s scripts/lma/tests`
+and the alert tests with
+`promtool test rules scripts/lma/prometheus-alerts/tests/routes.rules.test.yml`.
