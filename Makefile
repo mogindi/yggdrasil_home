@@ -69,6 +69,10 @@ cephadm-deploy:
 kollaansible-images:
 	ansible-playbook ansible/prepare_images.yml $(VAULT_ARGS) $(ARGS)
 
+.PHONY: kollaansible-heat-adaptive-images
+kollaansible-heat-adaptive-images:
+	ansible-playbook ansible/prepare_heat_adaptive_workers.yml $(if $(INVENTORY),-i "$(INVENTORY)",) $(VAULT_ARGS) $(ARGS)
+
 .PHONY: kollaansible-zun-wsproxy-image
 kollaansible-zun-wsproxy-image:
 	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)

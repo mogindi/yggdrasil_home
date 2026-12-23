@@ -1,0 +1,17 @@
+---
+- name: Validate supported Heat adaptive worker configuration
+  ansible.builtin.assert:
+    that:
+      - (openstack_release | string) == '2025.2'
+      - (openstack_heat_adaptive_api_max_workers | default(4) | string) is match('^[0-9]+$')
+      - (openstack_heat_adaptive_api_max_workers | default(4) | int) >= 2
+      - (kolla_globals | default({})).get('heat_wsgi_provider', 'uwsgi') == 'uwsgi'
+      - yggdrasil_heat_adaptive_base_prefix is match('^[A-Za-z0-9][A-Za-z0-9._:/-]*$')
+      - yggdrasil_heat_adaptive_image_prefix is match('^[A-Za-z0-9][A-Za-z0-9._:/-]*$')
+      - >-
+        not (openstack_heat_adaptive_push_images | default(false) | bool)
+        or openstack_heat_adaptive_image_prefix is defined
+    fail_msg: >-
+      Heat adaptive workers require Kolla 2025.2 with uWSGI, at least two
+      API workers, and valid image prefixes. Set an explicit registry prefix
+      before enabling image pushes.

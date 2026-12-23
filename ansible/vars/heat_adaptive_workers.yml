@@ -1,0 +1,7 @@
+---
+yggdrasil_heat_adaptive_base_prefix: >-
+  {{ openstack_heat_adaptive_base_image_prefix | default('quay.io/openstack.kolla') | regex_replace('/+$', '') }}
+yggdrasil_heat_adaptive_image_prefix: >-
+  {{ openstack_heat_adaptive_image_prefix | default('localhost/yggdrasil') | regex_replace('/+$', '') }}
+yggdrasil_heat_adaptive_base_tag: "{{ openstack_release }}-ubuntu-noble"
+yggdrasil_heat_adaptive_image_tag: "{{ yggdrasil_heat_adaptive_base_tag }}-yggdrasil-adaptive-v1"

@@ -1,0 +1,11 @@
+---
+- name: Prepare opt-in Heat adaptive worker images
+  hosts: deployment_nodes
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - vars/heat_adaptive_workers.yml
+  tasks:
+    - name: Validate and build the Heat image overlays
+      ansible.builtin.import_tasks: tasks/heat_adaptive_workers.yml
+      when: openstack_heat_adaptive_workers_enabled | default(false) | bool
