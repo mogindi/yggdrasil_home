@@ -146,6 +146,11 @@ openstack-zun-wsproxy-timeout:
 	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
 	ansible-playbook -i "$(INVENTORY)" ansible/configure_zun_wsproxy_haproxy.yml $(VAULT_ARGS) $(ARGS)
 
+.PHONY: openstack-ceph-rgw-timeout
+openstack-ceph-rgw-timeout:
+	@test -n "$(INVENTORY)" || (echo "Set INVENTORY to the deployment inventory" >&2; exit 2)
+	ansible-playbook -i "$(INVENTORY)" ansible/configure_ceph_rgw_haproxy.yml $(VAULT_ARGS) $(ARGS)
+
 openstack-roles: kollaansible-postdeploy openstack-client-install
 	OPENSTACK_KOLLA_WORKSPACE="$(CURDIR)/workspace" \
 	OPENSTACK_ROLES="$(OPENSTACK_ROLES)" \

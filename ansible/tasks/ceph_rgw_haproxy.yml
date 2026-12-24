@@ -1,0 +1,12 @@
+---
+- name: Ensure the Kolla HAProxy service override directory exists
+  ansible.builtin.file:
+    path: "{{ yggdrasil_kolla_config_dir }}/config/haproxy-config"
+    state: directory
+    mode: '0755'
+
+- name: Install longer request and response timeouts for Ceph RGW
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/templates/ceph_rgw_haproxy.cfg.j2"
+    dest: "{{ yggdrasil_kolla_config_dir }}/config/haproxy-config/ceph-rgw.cfg"
+    mode: '0640'

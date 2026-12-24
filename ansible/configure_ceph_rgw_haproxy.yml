@@ -1,0 +1,150 @@
+---
+- name: Configure the Ceph RGW upload timeout
+  hosts: deployment_controller
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    yggdrasil_kolla_config_dir: "{{ playbook_dir }}/../workspace/etc/kolla"
+  tasks:
+    - name: Install the Kolla HAProxy override
+      ansible.builtin.import_tasks: tasks/ceph_rgw_haproxy.yml
+
+    - name: Reconfigure HAProxy with the Ceph RGW upload timeout
+      ansible.builtin.command:
+        argv:
+          - "{{ playbook_dir }}/../scripts/kolla-ansible/kolla-ansible.sh"
+          - reconfigure
+          - --tags
+          - haproxy
+          - --extra-vars
+          - "node_custom_config={{ yggdrasil_kolla_config_dir }}/config kolla_serial=1"
+      args:
+        chdir: "{{ playbook_dir }}/.."
+
+- name: Find HAProxy nodes
+  hosts: deployment_nodes
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tags:
+    - verify
+  tasks:
+    - name: Find HAProxy containers on the deployment nodes
+      ansible.builtin.command:
+        argv:
+          - docker
+          - container
+          - ls
+          - --all
+          - --quiet
+          - --filter
+          - name=^/haproxy$
+      register: haproxy_container
+      changed_when: false
+
+    - name: Confirm at least one HAProxy container was found
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_play_hosts_all | map('extract', hostvars, 'haproxy_container')
+            | map(attribute='stdout') | select | list | length > 0
+        fail_msg: No HAProxy container was found on the deployment nodes.
+      run_once: true
+
+- name: Activate and verify the Ceph RGW upload timeout
+  hosts: deployment_nodes
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tags:
+    - verify
+  tasks:
+    - name: Apply the timeout on HAProxy nodes
+      when: haproxy_container.stdout | length > 0
+      block:
+        - name: Read the staged Ceph RGW configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - var/lib/kolla/config_files/services.d/ceph-rgw.cfg
+          register: staged_ceph_rgw_config
+          changed_when: false
+
+        - name: Verify the staged frontend and backend use the upload timeout
+          ansible.builtin.assert:
+            that:
+              - "'frontend radosgw_front' in staged_ceph_rgw_config.stdout"
+              - "'timeout client 30m' in staged_ceph_rgw_config.stdout"
+              - "'backend radosgw_back' in staged_ceph_rgw_config.stdout"
+              - "'timeout server 30m' in staged_ceph_rgw_config.stdout"
+            fail_msg: The staged Ceph RGW service is missing its 30-minute upload timeout.
+
+        - name: Read the running Ceph RGW configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - etc/haproxy/services.d/ceph-rgw.cfg
+          register: running_ceph_rgw_config
+          changed_when: false
+
+        - name: Activate the staged configuration when it differs
+          when: running_ceph_rgw_config.stdout != staged_ceph_rgw_config.stdout
+          block:
+            - name: Validate the staged HAProxy configuration
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - exec
+                  - haproxy
+                  - haproxy
+                  - -c
+                  - -f
+                  - var/lib/kolla/config_files/haproxy.cfg
+                  - -f
+                  - var/lib/kolla/config_files/services.d
+              changed_when: false
+
+            - name: Restart HAProxy to load the staged configuration
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - restart
+                  - haproxy
+
+            - name: Wait for HAProxy to become healthy
+              ansible.builtin.command:
+                argv:
+                  - docker
+                  - inspect
+                  - --format
+                  - '{% raw %}{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}{% endraw %}'
+                  - haproxy
+              register: haproxy_health
+              changed_when: false
+              until: haproxy_health.stdout in ['healthy', 'running']
+              retries: 60
+              delay: 2
+
+        - name: Read the activated Ceph RGW configuration
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - haproxy
+              - cat
+              - etc/haproxy/services.d/ceph-rgw.cfg
+          register: activated_ceph_rgw_config
+          changed_when: false
+
+        - name: Verify the running configuration matches the staged configuration
+          ansible.builtin.assert:
+            that:
+              - activated_ceph_rgw_config.stdout == staged_ceph_rgw_config.stdout
+            fail_msg: HAProxy did not load the staged Ceph RGW configuration.

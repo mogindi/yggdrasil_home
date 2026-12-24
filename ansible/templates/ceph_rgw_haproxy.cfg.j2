@@ -1,0 +1,10 @@
+#jinja2: lstrip_blocks: True
+{# Give large Swift uploads room to prepare and send each backup segment. #}
+{% set haproxy = {} %}
+{% for name, settings in service.haproxy.items() %}
+{% set frontend_extra = (settings.frontend_http_extra | default([])) + ['timeout client 30m'] %}
+{% set backend_extra = (settings.backend_http_extra | default([])) + ['timeout server 30m'] %}
+{% set _ = haproxy.update({name: settings | combine({'frontend_http_extra': frontend_extra, 'backend_http_extra': backend_extra})}) %}
+{% endfor %}
+{% set service = service | combine({'haproxy': haproxy}) %}
+{{ lookup('ansible.builtin.template', 'haproxy_single_service_split.cfg.j2', template_vars={'service': service}, convert_data=False) }}
