@@ -95,9 +95,25 @@
             --registry-ext "$pg_registry" --repl-strategy "$pg_strategy" --enable
         fi
 
-        openstack datastore version show --datastore mysql 8.4 || openstack datastore version create 8.4 mysql mysql "" \
-            --image-tags trove,mysql \
+        # MySQL's GTID replica snapshot needs the Swift endpoint in backup
+        # metadata on the guest. Build an isolated guest image with that fix.
+        source "{{ playbook_dir }}/../../scripts/openstack/mysql-image.sh"
+        mysql_image_url="${TROVE_MYSQL_GUEST_IMAGE_URL:-https://tarballs.opendev.org/openstack/trove/images/trove-master-guest-ubuntu-noble.qcow2}"
+        build_trove_mysql_image "{{ playbook_dir }}/../../scripts/openstack/trove-mysql" "$mysql_image_url"
+        mysql_image_name=$(mysql_guest_image_name "{{ playbook_dir }}/../../scripts/openstack/trove-mysql" "$mysql_image_url")
+        mysql_image_id=$(openstack image show "$mysql_image_name" -f value -c id)
+        mysql_version_id=$(openstack datastore version show --datastore mysql 8.4 -f value -c id 2>/dev/null || true)
+        mysql_registry=trove.guestagent.datastore.mysql.yggdrasil_manager.YggdrasilMySQLManager
+        mysql_repl_strategy=trove.guestagent.strategies.replication.mysql_gtid.MysqlGTIDReplication
+        if [[ -z "$mysql_version_id" ]]; then
+          openstack datastore version create 8.4 mysql mysql "$mysql_image_id" \
+            --registry-ext "$mysql_registry" --repl-strategy "$mysql_repl_strategy" \
             --active --default
+        else
+          openstack datastore version set "$mysql_version_id" \
+            --image "$mysql_image_id" --registry-ext "$mysql_registry" \
+            --repl-strategy "$mysql_repl_strategy" --enable
+        fi
 
         if openstack image show "$mongodb_image_name" >/dev/null 2>&1; then
             openstack image set --private --tag trove --tag mongodb "$mongodb_image_name"
