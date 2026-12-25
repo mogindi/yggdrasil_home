@@ -53,7 +53,6 @@ upload_trove_mongodb_image() {
   local mongodb_image="${TROVE_MONGODB_CONTAINER_IMAGE:-mongo}"
   local mongodb_version="${TROVE_MONGODB_VERSION:-8.0}"
   local mongodb_image_ref="$mongodb_image"
-  local payload_dir="$SCRIPT_DIR/trove-mongodb"
   local force_rebuild="${TROVE_MONGODB_REBUILD:-}"
   local commands
 
@@ -73,17 +72,11 @@ upload_trove_mongodb_image() {
   # advertised to the replica set are the same addresses mongod binds to.
   # The Trove base image ships a persistent host firewall that rejects all
   # other inbound ports, so allow MongoDB before that final reject rule.
-  commands="mkdir -p /etc/trove && printf '%s\\n' '$mongodb_image_ref' > /etc/trove/mongodb-image && chmod 0644 /etc/trove/mongodb-image && if [[ -f /etc/iptables/rules.v4 ]] && grep -q '^-A openstack-INPUT -j REJECT' /etc/iptables/rules.v4; then sed -i '/^-A openstack-INPUT -j REJECT/i -A openstack-INPUT -p tcp -m tcp --dport 27017 -j ACCEPT' /etc/iptables/rules.v4; fi"
+  commands="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold install -y qemu-guest-agent && mkdir -p /etc/trove && printf '%s\\n' '$mongodb_image_ref' > /etc/trove/mongodb-image && chmod 0644 /etc/trove/mongodb-image && if [[ -f /etc/iptables/rules.v4 ]] && grep -q '^-A openstack-INPUT -j REJECT' /etc/iptables/rules.v4; then sed -i '/^-A openstack-INPUT -j REJECT/i -A openstack-INPUT -p tcp -m tcp --dport 27017 -j ACCEPT' /etc/iptables/rules.v4; fi"
 
-  create_openstack_linux_image "$image_url" \
-    "$image_name" \
-    "$commands" \
-    "--private --property hw_rng_model=virtio --property trove_mongodb_injected=true --tag trove --tag mongodb" \
-    "" \
-    "" \
-    "$payload_dir" \
-    "/opt/guest-agent-venv/lib/python3.12/site-packages/trove/guestagent/datastore/experimental/mongodb" \
-    "$force_rebuild"
+  source "$SCRIPT_DIR/mongodb-image.sh"
+  build_trove_mongodb_image "$SCRIPT_DIR/trove-mongodb" "$image_url" \
+    "$image_name" "$mongodb_image_ref" "$commands" "$force_rebuild"
 }
 
 upload_trove_postgresql_image() {

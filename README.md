@@ -691,9 +691,13 @@ Below is a complete catalog of Make targets in this repo.
   routers with `cluster grow`, and remove complete shards or routers with
   `cluster shrink`; config-server membership remains fixed for the life of the
   cluster. Cluster configuration changes are applied with a rolling restart
-  when Trove marks them restart-required. Database/user administration,
-  backups, and restore snapshots are not included, and authentication is
-  disabled, so use it only in an isolated test environment.
+  when Trove marks them restart-required. MongoDB database/user administration
+  and restore snapshots are not included. Full backups use MongoDB Database
+  Tools and Trove's Swift streaming/checksum pipeline. Standalone backups lock
+  writes for the dump; replica-set backups include and replay the oplog.
+  Sharded-cluster backups are rejected because a single member dump cannot
+  provide a coordinated snapshot. Authentication is disabled, so use it only
+  in an isolated test environment.
 - `openstack-trove-mongodb-image` — uploads or refreshes only the adapted MongoDB
   guest image. Use this when rebuilding the image independently of Trove setup.
 - `openstack-trove-mongodb-test` — exercises the supported MongoDB matrix:

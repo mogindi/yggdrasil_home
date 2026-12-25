@@ -1,0 +1,7 @@
+--- a/main.py
++++ b/main.py
+@@ -40,0 +41 @@
++                 'mongodb', 'mongodb-replicaset',
+@@ -94,0 +96,2 @@
++    'mongodb': 'backup.drivers.mongodb.MongoDump',
++    'mongodb-replicaset': 'backup.drivers.mongodb.MongoReplicaSetDump',

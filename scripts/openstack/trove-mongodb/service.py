@@ -9,7 +9,10 @@ configuration without recreating the data container.
 import copy
 import json
 import os
+import re
+import subprocess
 import time
+from pathlib import Path
 
 from oslo_log import log as logging
 
@@ -32,6 +35,26 @@ MONGODB_CONFIG_FILE = "/etc/trove/mongodb.conf"
 MONGODB_CLUSTER_FILE = "/etc/trove/mongodb-cluster.json"
 MONGODB_KEY_FILE = "/etc/trove/mongodb-keyfile"
 MONGODB_DATA_DIR = "/data/db"
+
+
+def load_embedded_image(name, tagged=False):
+    """Load an image bundled into this guest image without registry access."""
+    archive = Path(__file__).with_name(name + ".tar.gz")
+    suffix = "-ref" if tagged else "-id"
+    image = archive.with_name(name + suffix).read_text().strip()
+    pattern = (r"yggdrasil/trove-db-backup-mongodb:[0-9]+\.[0-9]+\.[0-9]+-"
+               r"[a-f0-9]{12}" if tagged else r"sha256:[a-f0-9]{64}")
+    if not re.fullmatch(pattern, image):
+        raise ValueError("Invalid embedded MongoDB image reference")
+    present = subprocess.run(
+        ["docker", "image", "inspect", image],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if present.returncode:
+        subprocess.run(["docker", "load", "--input", str(archive)],
+                       check=True, timeout=600)
+        subprocess.run(["docker", "image", "inspect", image], check=True,
+                       timeout=30, stdout=subprocess.DEVNULL)
+    return image
 
 
 class MongoConfigurationManager(configuration.ConfigurationManager):
@@ -176,6 +199,97 @@ class MongoDbApp(service.BaseDbApp):
             codec=MongoConfigurationManager.CODEC,
             requires_root=True)
         self.cluster_config = self._read_cluster_config()
+
+    def get_backup_image(self, ds_version=None):
+        """Use the MongoDB backup image embedded in the guest image."""
+        try:
+            return load_embedded_image("mongodb-backup-container", tagged=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise exception.TroveError(
+                "Unable to load the MongoDB backup image") from error
+
+    def backup_mode(self):
+        """Return the supported logical backup mode for this MongoDB role."""
+        cluster = self.cluster_config or {}
+        topology = cluster.get("topology")
+        instance_type = self._instance_type()
+        if topology == "sharded" or instance_type in (
+                "config_server", "query_router"):
+            raise exception.TroveError(
+                "MongoDB backups are not supported for sharded clusters")
+        if not cluster:
+            return "mongodb"
+        if instance_type == "member" and cluster.get("replica_set_name"):
+            return "mongodb-replicaset"
+        raise exception.TroveError(
+            "MongoDB backup requires a standalone instance or replica-set "
+            "member")
+
+    def get_backup_strategy(self):
+        return self.backup_mode()
+
+    def lock_for_backup(self):
+        """Freeze standalone writes while mongodump reads the database."""
+        result = json.loads(self._run_mongosh(
+            "JSON.stringify(db.adminCommand({fsync: 1, lock: true}))"))
+        if result.get("ok") != 1:
+            raise exception.TroveError(
+                "MongoDB could not lock writes for backup: %s" % result)
+
+    def unlock_after_backup(self):
+        """Always release the standalone backup write lock."""
+        result = json.loads(self._run_mongosh(
+            "JSON.stringify(db.adminCommand({fsyncUnlock: 1}))"))
+        if result.get("ok") != 1:
+            raise exception.TroveError(
+                "MongoDB could not release its backup write lock: %s" %
+                result)
+
+    def restore_backup(self, context, backup_info, restore_location):
+        """Restore a logical archive from Swift into the running mongod."""
+        storage_driver = backup_info.get("storage_driver", "swift")
+        if storage_driver != "swift":
+            raise exception.TroveError(
+                "MongoDB backups currently require Swift storage")
+        swift_url = backup_info.get("swift_url")
+        if not swift_url:
+            raise exception.TroveError(
+                "MongoDB backup metadata is missing the Swift endpoint")
+        location = backup_info.get("location", "")
+        if location.endswith(".replicaset.archive.gz"):
+            backup_driver = "mongodb-replicaset"
+        elif location.endswith(".archive.gz"):
+            backup_driver = "mongodb"
+        else:
+            raise exception.TroveError(
+                "MongoDB backup location has an unsupported archive format")
+        if self.backup_mode() == "mongodb-replicaset" and \
+                backup_driver == "mongodb":
+            raise exception.TroveError(
+                "A standalone MongoDB backup cannot restore into a replica set")
+
+        image = self.get_backup_image()
+        command = (
+            "python3 main.py --nobackup --storage-driver=swift "
+            "--driver=%s --os-token=%s --swift-url=%s "
+            "--db-host=127.0.0.1:%s --restore-from=%s "
+            "--restore-checksum=%s" % (
+                backup_driver, context.auth_token, swift_url,
+                CONF.mongodb.mongodb_port,
+                location, backup_info["checksum"]))
+        if CONF.swift_api_insecure:
+            command += " --swift-api-insecure"
+        if CONF.backup_aes_cbc_key:
+            command += " --backup-encryption-key=%s" % \
+                CONF.backup_aes_cbc_key
+        output, ret = docker_util.run_container(
+            self.docker_client, image, "db_restore", command=command)
+        if not ret:
+            detail = output[-1] if output else "no output"
+            raise exception.TroveError(
+                "Failed to restore MongoDB backup %s: %s" %
+                (backup_info.get("id", "unknown"), detail))
+        return output
 
     @staticmethod
     def _read_cluster_config():
@@ -363,6 +477,17 @@ class MongoDbApp(service.BaseDbApp):
         operating_system.ensure_directory(data_dir, force=True, as_root=True)
 
         image = self._image()
+        try:
+            image_id = load_embedded_image("mongodb-container")
+            if "@" in image:
+                image = image_id
+            else:
+                subprocess.run(["docker", "tag", image_id, image],
+                               check=True, timeout=30)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise exception.TroveError(
+                "Unable to load the MongoDB container image") from error
+
         network_mode = self._network_mode()
         LOG.info("Starting MongoDB container from image %s", image)
 

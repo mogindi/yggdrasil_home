@@ -1,11 +1,18 @@
 """MongoDB guest-agent manager injected into the Trove guest image."""
 
+from trove.common import clients
+from trove.common import cfg
+from trove.common import exception
 from oslo_service import periodic_task
 
 from trove.guestagent.datastore import manager
 from trove.guestagent.datastore import service as base_service
 from trove.guestagent.datastore.experimental.mongodb import service
 from trove.instance import service_status
+from trove.guestagent.datastore.experimental.mongodb import swift_backup
+
+
+CONF = cfg.CONF
 
 
 class Manager(manager.Manager):
@@ -48,15 +55,54 @@ class Manager(manager.Manager):
                    device_path, mount_point, backup_info,
                    config_contents, root_password, overrides,
                    cluster_config, snapshot, ds_version=None):
-        if any((packages, databases, users, backup_info, snapshot,
-                root_password)):
+        if any((packages, databases, users, snapshot, root_password)):
             raise RuntimeError(
                 "The injected MongoDB adapter does not yet support packages, "
-                "database/user provisioning, backups, or restore snapshots.")
+                "database/user provisioning, or restore snapshots.")
         self.app.prepare_configuration(config_contents, memory_mb=memory_mb)
         self.app.configure_cluster(cluster_config)
         self.app.update_overrides(overrides)
         self.app.start_db(ds_version=ds_version)
+
+    @staticmethod
+    def _with_swift_url(context, backup_info, for_backup=False):
+        try:
+            return swift_backup.prepare_swift(
+                backup_info, context.project_id, CONF.storage_strategy,
+                lambda: clients.swift_client(context).url,
+                for_backup=for_backup)
+        except ValueError as error:
+            raise exception.TroveError(str(error)) from error
+
+    def create_backup(self, context, backup_info):
+        storage_driver = backup_info.get(
+            "storage_driver", CONF.storage_strategy)
+        if storage_driver != "swift":
+            raise exception.TroveError(
+                "MongoDB backups currently require Swift storage")
+        if backup_info.get("parent"):
+            raise exception.TroveError(
+                "MongoDB incremental backups are not supported")
+
+        backup_mode = self.app.backup_mode()
+        backup_info = self._with_swift_url(
+            context, backup_info, for_backup=True)
+        locked = backup_mode == "standalone"
+        if locked:
+            self.app.lock_for_backup()
+        try:
+            return self.app.create_backup(
+                context, backup_info, need_dbuser=False,
+                extra_params="--db-host=127.0.0.1:%s" %
+                CONF.mongodb.mongodb_port)
+        finally:
+            if locked:
+                self.app.unlock_after_backup()
+
+    def perform_restore(self, context, restore_location, backup_info):
+        backup_info = self._with_swift_url(context, backup_info)
+        return super(Manager, self).perform_restore(
+            context, restore_location, backup_info)
 
     def apply_overrides(self, context, overrides):
         self.app.apply_overrides(overrides)
