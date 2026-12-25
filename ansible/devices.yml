@@ -141,6 +141,15 @@
 - name: Set up devices
   hosts: deployment_nodes
   any_errors_fatal: true
+  vars:
+    # Docker 29.10.2 ships BuildKit 0.35.2, which fixes leaked cache refs
+    # when a build is cancelled while a RUN step is executing.
+    docker_pinned_packages:
+      - "containerd.io=2.4.3-1~ubuntu.24.04~noble"
+      - "docker-buildx-plugin=0.39.1-1~ubuntu.24.04~noble"
+      - "docker-ce=5:29.10.2-1~ubuntu.24.04~noble"
+      - "docker-ce-cli=5:29.10.2-1~ubuntu.24.04~noble"
+      - "docker-ce-rootless-extras=5:29.10.2-1~ubuntu.24.04~noble"
   tasks:
     - name: Install prereqs
       apt:
@@ -179,6 +188,22 @@
       apt:
         upgrade: yes
         update_cache: yes
+
+    - name: Install pinned Docker and BuildKit packages
+      ansible.builtin.apt:
+        name: "{{ docker_pinned_packages }}"
+        state: present
+        allow_downgrade: true
+      register: docker_packages_pinned
+
+    - name: Restart Docker after pinned package changes
+      ansible.builtin.systemd:
+        name: docker.service
+        state: restarted
+        enabled: true
+        daemon_reload: true
+      when: docker_packages_pinned.changed
+      throttle: 1
 
     - name: Configure hostname
       hostname:
