@@ -224,8 +224,10 @@
               /var/lib/kolla/venv/lib/python3.10/site-packages/magnum/drivers/common/templates/kubernetes/fragments/configure-etcd.sh
               pip uninstall -y magnum-cluster-api
           - image: quay.io/openstack.kolla/trove-api:{{ image_version }}
-            customize_marker: customize-trove-mongodb-topology-v8.done
+            customize_marker: customize-trove-mongodb-topology-v10-locality.done
             custom_files:
+              - src: scripts/kolla-ansible/patch-trove-default-locality.py
+                dest: /tmp/patch-trove-default-locality.py
               - src: scripts/openstack/trove-mongodb/controller/__init__.py
                 dest: /tmp/trove-mongodb-controller-init.py
               - src: scripts/openstack/trove-mongodb/controller/api.py
@@ -236,6 +238,7 @@
                 dest: /tmp/trove-mongodb-controller-taskmanager.py
             custom_cmds: |
               trove_site=\$(find /var/lib/kolla/venv/lib -maxdepth 2 -type d -name site-packages -print -quit)
+              /var/lib/kolla/venv/bin/python /tmp/patch-trove-default-locality.py \$trove_site
               install -d \$trove_site/trove_yggdrasil_mongodb
               cp /tmp/trove-mongodb-controller-init.py \$trove_site/trove_yggdrasil_mongodb/__init__.py
               cp /tmp/trove-mongodb-controller-api.py \$trove_site/trove_yggdrasil_mongodb/api.py
@@ -366,8 +369,10 @@
             custom_cmds: |
               /var/lib/kolla/venv/bin/python /tmp/patch-zun-wsproxy-heartbeat.py
           - image: quay.io/openstack.kolla/trove-api:{{ image_version }}
-            customize_marker: customize-trove-mongodb-topology-v8.done
+            customize_marker: customize-trove-mongodb-topology-v10-locality.done
             custom_files:
+              - src: scripts/kolla-ansible/patch-trove-default-locality.py
+                dest: /tmp/patch-trove-default-locality.py
               - src: scripts/openstack/trove-mongodb/controller/__init__.py
                 dest: /tmp/trove-mongodb-controller-init.py
               - src: scripts/openstack/trove-mongodb/controller/api.py
@@ -378,6 +383,7 @@
                 dest: /tmp/trove-mongodb-controller-taskmanager.py
             custom_cmds: |
               trove_site=\$(find /var/lib/kolla/venv/lib -maxdepth 2 -type d -name site-packages -print -quit)
+              /var/lib/kolla/venv/bin/python /tmp/patch-trove-default-locality.py \$trove_site
               install -d \$trove_site/trove_yggdrasil_mongodb
               cp /tmp/trove-mongodb-controller-init.py \$trove_site/trove_yggdrasil_mongodb/__init__.py
               cp /tmp/trove-mongodb-controller-api.py \$trove_site/trove_yggdrasil_mongodb/api.py

@@ -31,6 +31,16 @@ function set_global_config () {
 
 set -xe
 
+trove_default_locality="${TROVE_DEFAULT_LOCALITY:-soft-anti-affinity}"
+case "${trove_default_locality}" in
+	affinity|anti-affinity|soft-affinity|soft-anti-affinity)
+		;;
+	*)
+		echo "Unsupported TROVE_DEFAULT_LOCALITY: ${trove_default_locality}" >&2
+		exit 2
+		;;
+esac
+
 # source venv
 cd workspace
 source kolla-venv/bin/activate
@@ -225,6 +235,8 @@ EOF
 cat > etc/kolla/config/trove.conf <<EOF
 [DEFAULT]
 max_accepted_volume_size = 100
+default_locality = ${trove_default_locality}
+nova_client_version = 2.15
 
 [mongodb]
 # Use the injected MongoDB topology controller.  Replica-set clusters remain

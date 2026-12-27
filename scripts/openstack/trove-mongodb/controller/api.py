@@ -82,6 +82,15 @@ class MongoDbCluster(models.Cluster):
                 (name, minimum))
         return value
 
+    @staticmethod
+    def _locality_hint(context, name, locality):
+        if locality is None:
+            locality = CONF.default_locality
+        if isinstance(locality, str):
+            return srv_grp.ServerGroup.build_scheduler_hint(
+                context, locality, name)
+        return locality
+
     @property
     def is_sharded(self):
         return any(instance.type in ("config_server", "query_router")
@@ -179,6 +188,7 @@ class MongoDbCluster(models.Cluster):
         if configuration_id:
             config_models.Configuration.find(
                 context, configuration_id, datastore_version.id)
+        locality = cls._locality_hint(context, name, locality)
 
         resolved_image_id = image_id or datastore_version.image_id
 
@@ -319,6 +329,7 @@ class MongoDbCluster(models.Cluster):
         if configuration_id:
             config_models.Configuration.find(
                 context, configuration_id, datastore_version.id)
+        locality = cls._locality_hint(context, name, locality)
 
         db_info = models.DBCluster.create(
             name=name,

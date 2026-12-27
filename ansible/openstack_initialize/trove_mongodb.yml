@@ -309,6 +309,43 @@
             "$cluster_id" -f value -c id -c name
         }
 
+        assert_cluster_locality() {
+          local instance_ids
+          local instance_id
+          local server_id
+          local group_details
+          local server_ids=()
+          local policy
+          local server_id_count=0
+          instance_ids=$(timeout 45 openstack database cluster list instances \
+            "$cluster_id" -f value -c id)
+          for instance_id in $instance_ids; do
+            server_id=$(timeout 45 openstack database instance show \
+              "$instance_id" -f value -c server_id)
+            if [[ ! "$server_id" =~ ^[0-9a-f-]{36}$ ]]; then
+              echo "MongoDB cluster instance $instance_id has no valid Nova server ID" >&2
+              return 1
+            fi
+            server_ids+=("$server_id")
+            server_id_count=$((server_id_count + 1))
+          done
+          if [[ "$server_id_count" -lt 2 ]]; then
+            echo "MongoDB cluster has fewer than two visible Nova servers" >&2
+            return 1
+          fi
+          group_details=$(timeout 45 openstack server group list \
+            --all-projects -f json)
+          if ! policy=$(python3 scripts/openstack/trove-mongodb/cluster_placement_policy.py \
+              "${server_ids[@]}" <<< "$group_details"); then
+            echo "MongoDB cluster members do not share a Nova server group" >&2
+            return 1
+          fi
+          if [[ "$policy" != "soft-anti-affinity" ]]; then
+            echo "Expected MongoDB cluster policy soft-anti-affinity, received ${policy:-unset}" >&2
+            return 1
+          fi
+        }
+
         wait_for_cluster() {
           local expected_count="$1"
           local started_at
@@ -418,6 +455,7 @@
           openstack database cluster show "$cluster_name" -f value -c id)
 
         wait_for_cluster 2
+        assert_cluster_locality
         wait_for_configuration_instances 2
         check_visible_cluster_members
 
@@ -518,6 +556,7 @@
         # The public cluster view exposes shard members and routers; config
         # servers remain management-only.  That is 3 visible nodes initially.
         wait_for_cluster 3
+        assert_cluster_locality
         wait_for_configuration_instances 5
         check_visible_cluster_members
 

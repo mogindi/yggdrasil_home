@@ -698,6 +698,13 @@ Below is a complete catalog of Make targets in this repo.
   Sharded-cluster backups are rejected because a single member dump cannot
   provide a coordinated snapshot. Authentication is disabled, so use it only
   in an isolated test environment.
+  New Trove databases and cluster members use Nova `soft-anti-affinity` by
+  default, so read replicas and cluster members are spread across compute
+  hosts when possible while still provisioning when host capacity is limited.
+  Set `TROVE_DEFAULT_LOCALITY`
+  to `anti-affinity`, `affinity`, `soft-affinity`, or `soft-anti-affinity` to
+  choose another policy. This affects new databases; existing Nova placement
+  is not changed.
 - `openstack-trove-mongodb-image` — uploads or refreshes only the adapted MongoDB
   guest image. Use this when rebuilding the image independently of Trove setup.
 - `openstack-trove-mongodb-test` — exercises the supported MongoDB matrix:
