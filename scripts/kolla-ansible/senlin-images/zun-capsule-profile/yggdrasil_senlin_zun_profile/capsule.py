@@ -27,13 +27,27 @@ class CapsuleProfile(base.Profile):
     """Create and remove a Zun capsule as a Senlin node resource."""
 
     VERSIONS = {"1.0": [{"status": "SUPPORTED", "since": "2025.2"}]}
-    KEYS = (CONTEXT, TEMPLATE) = ("context", "template")
+    KEYS = (CONTEXT, TEMPLATE, SECURITY_GROUPS, LOAD_BALANCER_ENABLED) = (
+        "context",
+        "template",
+        "security_groups",
+        "load_balancer_enabled",
+    )
     properties_schema = {
         CONTEXT: schema.Map(
             "Customized context for capsule operations",
             default={},
         ),
         TEMPLATE: schema.Map("Kubernetes-style Zun capsule template", required=True),
+        SECURITY_GROUPS: schema.List(
+            "Neutron security group IDs to apply to every Capsule port",
+            default=[],
+            schema=schema.String("Neutron security group ID"),
+        ),
+        LOAD_BALANCER_ENABLED: schema.Boolean(
+            "Whether a Capsule load-balancing policy is attached",
+            default=False,
+        ),
     }
 
     def do_validate(self, obj):
@@ -58,6 +72,12 @@ class CapsuleProfile(base.Profile):
         labels = metadata.get("labels") or {}
         if not isinstance(labels, dict):
             raise exc.InvalidSpec(message="template.metadata.labels must be a mapping")
+        security_groups = self.properties.get(self.SECURITY_GROUPS, [])
+        if not isinstance(security_groups, list) or any(
+            not isinstance(group_id, str) or not group_id.strip()
+            for group_id in security_groups
+        ):
+            raise exc.InvalidSpec(message="security_groups must be a list of IDs")
 
     @staticmethod
     def _response_json(response):
@@ -99,7 +119,7 @@ class CapsuleProfile(base.Profile):
         )
         if not endpoint:
             raise exc.ResourceNotFound(type="service endpoint", id="container")
-        return session, endpoint.rstrip("/") + "/"
+        return session, endpoint.rstrip("/") + "/", connection
 
     @staticmethod
     def _capsule_url(base_url, capsule_id=None):
@@ -155,6 +175,31 @@ class CapsuleProfile(base.Profile):
             f"Timed out waiting for Zun capsule {capsule_id}; last state: {last_state}"
         )
 
+    def _apply_security_groups(self, connection, capsule):
+        security_groups = self.properties.get(self.SECURITY_GROUPS) or []
+        if not security_groups:
+            return
+
+        addresses = capsule.get("addresses") or {}
+        port_ids = list(
+            dict.fromkeys(
+                address.get("port")
+                for subnet_addresses in addresses.values()
+                if isinstance(subnet_addresses, list)
+                for address in subnet_addresses
+                if isinstance(address, dict) and address.get("port")
+            )
+        )
+        if not port_ids:
+            raise RuntimeError(
+                "Zun did not return any Neutron ports for the Capsule"
+            )
+
+        for port_id in port_ids:
+            connection.network.update_port(
+                port_id, security_group_ids=security_groups
+            )
+
     def _delete_capsule(self, session, base_url, capsule_id):
         url = self._capsule_url(base_url, capsule_id)
         try:
@@ -182,7 +227,7 @@ class CapsuleProfile(base.Profile):
         raise TimeoutError(f"Timed out deleting Zun capsule {capsule_id}")
 
     def do_create(self, obj):
-        session, base_url = self._session_and_base_url(obj)
+        session, base_url, connection = self._session_and_base_url(obj)
         template = self._make_template(obj)
         capsule_id = None
         try:
@@ -201,6 +246,7 @@ class CapsuleProfile(base.Profile):
                 raise RuntimeError(
                     f"Zun capsule {capsule_id} disappeared before becoming ready"
                 )
+            self._apply_security_groups(connection, created_capsule)
             return capsule_id
         except Exception as error:
             if capsule_id:
@@ -217,7 +263,7 @@ class CapsuleProfile(base.Profile):
         if not capsule_id:
             return True
 
-        session, base_url = self._session_and_base_url(obj)
+        session, base_url, _connection = self._session_and_base_url(obj)
         try:
             return self._delete_capsule(session, base_url, capsule_id)
         except Exception as error:
@@ -228,7 +274,7 @@ class CapsuleProfile(base.Profile):
     def do_check(self, obj):
         if not obj.physical_id:
             return False
-        session, base_url = self._session_and_base_url(obj)
+        session, base_url, _connection = self._session_and_base_url(obj)
         try:
             response = self._get_capsule(
                 session, self._capsule_url(base_url, obj.physical_id)
@@ -246,7 +292,7 @@ class CapsuleProfile(base.Profile):
         """
         if not obj.physical_id:
             return {}
-        session, base_url = self._session_and_base_url(obj)
+        session, base_url, _connection = self._session_and_base_url(obj)
         try:
             response = self._get_capsule(
                 session, self._capsule_url(base_url, obj.physical_id)
