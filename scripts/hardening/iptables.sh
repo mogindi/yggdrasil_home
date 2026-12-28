@@ -39,6 +39,10 @@ rules=(
   "\-A INPUT -i lxdbr0 -j ACCEPT -m comment --comment 'allow lxd bridge traffic for dev vms'"
 )
 
+if [[ -n ${OCTAVIA_MGMT_NET:-} ]]; then
+  rules+=( "\-A INPUT -s $OCTAVIA_MGMT_NET -p udp --dport 5555 -j ACCEPT -m comment --comment 'allow Octavia amphora health traffic'" )
+fi
+
 for prov_net in $(echo ${NETWORK_PROVIDER_NETS} | xargs); do
 rules=(
   "${rules[@]}"

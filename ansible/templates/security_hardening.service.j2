@@ -17,6 +17,9 @@ ExecStart=/opt/hardening/{{ item.script }}
 TimeoutStartSec=30min
 {% if item.script == 'iptables.sh' %}
 Environment="OPENSTACK_MGMT_NET={{ network_openstack_mgmt_ip | ansible.utils.ipaddr('network/prefix') }}"
+{% if openstack_amphora_network is defined and openstack_amphora_network.cidr is defined %}
+Environment="OCTAVIA_MGMT_NET={{ openstack_amphora_network.cidr | ansible.utils.ipaddr('network/prefix') }}"
+{% endif %}
 Environment="CEPH_PUBLIC_NET={{ network_ceph_public_ip | ansible.utils.ipaddr('network/prefix') }}"
 Environment="CEPH_CLUSTER_NET={{ network_ceph_cluster_ip | ansible.utils.ipaddr('network/prefix') }}"
 Environment="NETWORK_PROVIDER_NETS={% for subnet in openstack_public_network.subnets %}{{ subnet.cidr | ansible.utils.ipaddr('network/prefix') }} {% endfor %}"
