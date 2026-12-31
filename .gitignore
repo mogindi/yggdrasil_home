@@ -85,3 +85,4 @@ ansible/inventory/**
 !ansible/inventory/aio/group_vars/
 !ansible/inventory/aio/group_vars/all/
 !ansible/inventory/aio/group_vars/all/*.yaml
+/ai-assistant-test-f99cecd0.credentials.json
