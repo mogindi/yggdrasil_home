@@ -1,0 +1,24 @@
+---
+- name: Deploy Octavia client certificate custom metrics
+  hosts: deployment_nodes
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Ensure the custom metrics directory exists
+      ansible.builtin.file:
+        path: /opt/custom_metrics
+        state: directory
+        mode: '0755'
+
+    - name: Install the Octavia client certificate collector
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/lma/custom_metrics/octavia_certificate.sh"
+        dest: /opt/custom_metrics/octavia_certificate.sh
+        mode: '0755'
+      register: octavia_certificate_collector
+
+    - name: Restart the custom metrics runner when its collector changes
+      ansible.builtin.systemd:
+        name: custom-metrics-scripts
+        state: restarted
+      when: octavia_certificate_collector.changed

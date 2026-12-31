@@ -106,6 +106,13 @@ kollaansible-lma:
 	ansible-playbook ansible/lma.yml -v $(VAULT_ARGS) $(ARGS)
 	scripts/kolla-ansible/kolla-ansible.sh reconfigure -t prometheus $(VAULT_ARGS)
 
+# Install the Octavia certificate collector and deploy its Prometheus alerts.
+.PHONY: octavia-cert-monitoring
+octavia-cert-monitoring:
+	ansible-playbook ansible/octavia_cert_monitoring.yml $(VAULT_ARGS) $(ARGS)
+	ansible-playbook ansible/lma.yml -v -t copy_rules $(VAULT_ARGS) $(ARGS)
+	scripts/kolla-ansible/kolla-ansible.sh reconfigure -t prometheus $(VAULT_ARGS)
+
 prometheus-alerts:
 	ansible-playbook ansible/lma.yml -v -t copy_rules $(VAULT_ARGS) $(ARGS)
 	scripts/kolla-ansible/kolla-ansible.sh reconfigure -t prometheus $(VAULT_ARGS)

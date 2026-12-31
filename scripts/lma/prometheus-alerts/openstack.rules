@@ -301,3 +301,49 @@ groups:
     annotations:
       summary: Large number of Nova instances in ERROR
       description: More than 5 Nova instances are stuck in ERROR for at least 30 minutes.
+
+- name: octavia
+  rules:
+  - alert: OctaviaAmphoraClientCertificateExpiring
+    expr: |
+      octavia_client_cert_expiry_timestamp_seconds{job="custom"} - time() < 30 * 24 * 60 * 60
+      and on(instance) octavia_client_cert_check_success{job="custom"} == 1
+    for: 5m
+    labels:
+      severity: P3
+      service: octavia
+    annotations:
+      summary: "Octavia amphora client certificate expires soon on {{ $labels.instance }}"
+      description: "The Octavia amphora client certificate on {{ $labels.instance }} expires in less than 30 days or has already expired. Renew it before amphora TLS connections fail."
+
+  - alert: OctaviaAmphoraClientCertificateCheckFailed
+    expr: octavia_client_cert_check_success{job="custom"} == 0
+    for: 5m
+    labels:
+      severity: P3
+      service: octavia
+    annotations:
+      summary: "Octavia client certificate check failed on {{ $labels.instance }}"
+      description: "The Octavia client certificate is missing, unreadable, or could not be parsed on {{ $labels.instance }}."
+
+  - alert: OctaviaAmphoraClientCertificateCheckStale
+    expr: time() - octavia_client_cert_check_timestamp_seconds{job="custom"} > 900
+    for: 5m
+    labels:
+      severity: P3
+      service: octavia
+    annotations:
+      summary: "Octavia client certificate check is stale on {{ $labels.instance }}"
+      description: "The custom metric collector has not completed an Octavia client certificate check on {{ $labels.instance }} in the last 15 minutes."
+
+  - alert: OctaviaAmphoraClientCertificateCheckMissing
+    expr: |
+      (up{job="custom"} == 1)
+      unless on(instance) octavia_client_cert_check_timestamp_seconds{job="custom"}
+    for: 15m
+    labels:
+      severity: P3
+      service: octavia
+    annotations:
+      summary: "Octavia client certificate metrics are missing on {{ $labels.instance }}"
+      description: "The custom exporter is reachable, but the Octavia client certificate collector has not published metrics on {{ $labels.instance }}."

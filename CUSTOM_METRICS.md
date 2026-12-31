@@ -77,3 +77,15 @@ with `network_prometheus_config_dir` when deploying from a separate checkout.
 Run the collector tests with `python3 -m unittest discover -s scripts/lma/tests`
 and the alert tests with
 `promtool test rules scripts/lma/prometheus-alerts/tests/routes.rules.test.yml`.
+
+## Octavia amphora client certificate
+
+octavia_certificate.sh reads the host-side Octavia worker client certificate
+and publishes its expiry timestamp plus collector health through the custom
+exporter. Prometheus alerts when the certificate has less than 30 days left,
+and also reports failed, stale, or missing collection.
+
+Deploy the collector and its rules with make octavia-cert-monitoring. This
+installs the collector on deployment nodes, restarts the custom-metrics runner
+only when the collector changes, copies the alert rules, and reconfigures only
+Prometheus.
